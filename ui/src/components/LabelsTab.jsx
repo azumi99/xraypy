@@ -62,7 +62,7 @@ async function printLabels(rows, parts, setError) {
   }
 }
 
-export default function LabelsTab({ printOnly = false, readOnly = false, accountPjtCode, guidePath }) {
+export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -74,7 +74,7 @@ export default function LabelsTab({ printOnly = false, readOnly = false, account
   const [selected, setSelected] = useState(new Set());
   const [page, setPage] = useState(1);
   const fileRef = useRef(null);
-  const canDelete = !readOnly && (!printOnly || Boolean(accountPjtCode));
+  const canDelete = !printOnly || Boolean(accountPjtCode);
 
   const showError = useCallback((message) => {
     setNotice({ title: "Print Label", message, error: true });
@@ -179,14 +179,12 @@ export default function LabelsTab({ printOnly = false, readOnly = false, account
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <a className="btn-ghost" href={guidePath}>Panduan Cetak</a>
-          {!readOnly && <>
-            <input ref={fileRef} type="file" accept=".xlsx,.xls" className="hidden"
-              onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void upload(file); }} />
-            <a className="btn-ghost" href="/api/labels/template">Download Template</a>
-            <button type="button" className="btn-clay" disabled={busy || (printOnly && !accountPjtCode)} onClick={() => fileRef.current?.click()}>
-              {busy ? "Processing..." : "Import Excel"}
-            </button>
-          </>}
+          <input ref={fileRef} type="file" accept=".xlsx,.xls" className="hidden"
+            onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void upload(file); }} />
+          <a className="btn-ghost" href="/api/labels/template">Download Template</a>
+          <button type="button" className="btn-clay" disabled={busy || (printOnly && !accountPjtCode)} onClick={() => fileRef.current?.click()}>
+            {busy ? "Processing..." : "Import Excel"}
+          </button>
         </div>
       </div>
     </section>

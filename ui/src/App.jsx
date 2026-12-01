@@ -334,7 +334,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
           {activePath === "/matrix" && <MatrixTab key={user.access} onEvent={onEvent} connected={connected} />}
           {activePath === "/labels" && (showingPrintGuide
             ? <PrintLabelGuide labelsPath={labelsPath} />
-            : <LabelsTab printOnly={printOnly} readOnly={readOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
+            : <LabelsTab printOnly={printOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
           {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} />}
           {admin && activePath === "/users" && <UsersTab />}
           {activePath === "/settings" && <SettingsTab warehouse={user.access} />}

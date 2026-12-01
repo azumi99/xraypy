@@ -204,11 +204,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 read_only = request.method in ("GET", "HEAD") and (
                     path.startswith("/crops/")
                     or path in {"/api/awb", "/api/session/state", "/api/session/batches",
-                                "/api/sync/status", "/api/sync/photo", "/api/labels"}
+                                "/api/sync/status", "/api/sync/photo", "/api/labels", "/api/labels/template"}
                     or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest|/xray-preview/(?:top|side))?", path)
                 )
-                matrix_export = request.method == "POST" and path == "/api/awb/matrix/export"
-                if not auth_path and not read_only and not matrix_export:
+                allowed_post = request.method == "POST" and path in (
+                    "/api/awb/matrix/export", "/api/labels/import", "/api/labels/delete-many",
+                )
+                if not auth_path and not read_only and not allowed_post:
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and (path == "/crops" or path.startswith("/crops/")):
                 crop = Path(path.removeprefix("/crops/")).parts

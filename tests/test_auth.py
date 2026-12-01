@@ -234,7 +234,11 @@ def test_web_login_validates_turnstile(client, monkeypatch):
 
 
 @pytest.mark.parametrize("warehouse", ["bgd", "cas"])
-def test_bc_account_has_warehouse_scoped_read_only_access(client, warehouse):
+def test_bc_account_has_warehouse_scoped_label_access(client, warehouse):
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
     settings = client.app.state.settings
     setattr(settings, f"bc_{warehouse}_password", "test-bc-password")
     store = AuthStore(settings, None)
@@ -255,13 +259,31 @@ def test_bc_account_has_warehouse_scoped_read_only_access(client, warehouse):
         assert current_warehouse() == warehouse
         return [{"hawb": "H1"}]
 
-    client.app.state.store = SimpleNamespace(list_labels=list_labels)
+    async def import_labels(rows):
+        assert current_warehouse() == warehouse
+        assert len(rows) == 1
+        return {"imported": 1}
+
+    async def delete_labels(ids):
+        assert current_warehouse() == warehouse and ids == [1]
+        return 1
+
+    client.app.state.store = SimpleNamespace(
+        list_labels=list_labels, import_labels=import_labels, delete_labels=delete_labels,
+    )
     for page in ("matrix", "labels", "labels/guide"):
         assert client.get(f"/{warehouse}/{page}", follow_redirects=False).status_code == 200
     assert client.get("/api/labels").json() == [{"hawb": "H1"}]
     assert client.post("/api/awb/matrix/export", json={"format": "xlsx", "rows": []}).status_code == 200
-    assert client.post("/api/labels/import").status_code == 403
-    assert client.post("/api/labels/delete-many", json={"ids": [1]}).status_code == 403
+    assert client.get("/api/labels/template").status_code == 200
+    workbook = Workbook()
+    workbook.active.append(["Mawb", "Pcs_mawb", "Hawb", "Pcs_hawb", "Airlines_name", "FlightNo", "Route"])
+    workbook.active.append(["123-12345678", 1, "H1", 1, "Airline", "123", "CGK"])
+    with BytesIO() as output:
+        workbook.save(output)
+        assert client.post("/api/labels/import", files={"file": ("labels.xlsx", output.getvalue())}).json() == {"imported": 1}
+    workbook.close()
+    assert client.post("/api/labels/delete-many", json={"ids": [1]}).json() == {"deleted": 1}
     assert client.get("/live", follow_redirects=False).headers["location"] == f"/{warehouse}/dashboard"
     opposite_crop = "/crops/other.png" if warehouse == "cas" else "/crops/cas/other.png"
     assert client.get(opposite_crop).status_code == 403
