@@ -83,6 +83,8 @@ class AwbRecord:
     total: int | None = None
     label_photo_ref: str | None = None
     timecreated: datetime | str | None = None
+    status_ceisa: str = "waiting"
+    ceisa_response: str | None = None
 
 
 @dataclass(slots=True)
@@ -90,6 +92,19 @@ class SimilarMatch:
     record: IdentityRecord
     similarity: float
     orientation: int
+
+
+RECENT_AWB_GROUPS_SQL = """
+    WITH groups AS (
+        SELECT *, CASE WHEN TRIM(awb_number) <> '' AND TRIM(hawb_number) <> ''
+                       THEN MAX(id) OVER (PARTITION BY TRIM(awb_number), TRIM(hawb_number))
+                       ELSE id END AS latest_id
+        FROM {table}
+    ), ranked AS (
+        SELECT *, DENSE_RANK() OVER (ORDER BY latest_id DESC) AS group_rank FROM groups
+    )
+    SELECT * FROM ranked WHERE group_rank <= {limit} ORDER BY id DESC
+"""
 
 
 class IdentityStore(ABC):
@@ -253,6 +268,12 @@ class IdentityStore(ABC):
 
     @abstractmethod
     async def list_awbs(self, status: str | None = None) -> list[AwbRecord]: ...
+
+    @abstractmethod
+    async def recent_awbs(self, limit: int, *, grouped: bool = False) -> list[AwbRecord]: ...
+
+    @abstractmethod
+    async def get_awb(self, awb_id: int) -> AwbRecord | None: ...
 
     @abstractmethod
     async def delete_awb(self, awb_id: int, *, force: bool = False) -> bool:

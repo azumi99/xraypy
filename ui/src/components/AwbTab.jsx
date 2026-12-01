@@ -1,3 +1,4 @@
+import { StatusBadge } from "./Badge";
 import { formatTableDateTime } from "../tableDates";
 import TableFilterForm from "./TableFilterForm";
 import PaginatedTable from "./PaginatedTable";
@@ -10,6 +11,7 @@ import { shouldRefreshAwbs } from "../awbEvents";
 import { groupManifestRequests } from "../manifestRequests";
 
 const PAGE_SIZES = [10, 25, 50];
+const EMPTY_ITEMS = [];
 const filterFields = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", "Clearance Type"], ["flight", "Flight"]];
 const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", from: "", to: "" };
 function captureTimestamp(item) {
@@ -43,45 +45,104 @@ function normalizeTime(value) {
 }
 
 export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, warehouse, readOnly = false }) {
-  const [items, setItems] = useState([]);
+  const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const grouped = useAwbDisplayStore((s) => s.grouped);
   const setGrouped = useAwbDisplayStore((s) => s.setGrouped);
-  const [attempt, setAttempt] = useState(0);
-  // DataTables-style controls
-  const [search, setSearch] = useState("");
   const [pageSize, setPageSize] = useState(10);
   const [page, setPage] = useState(1);
   const [manifests, setManifests] = useState({});
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [dateError, setDateError] = useState("");
   const [applied, setApplied] = useState(EMPTY_FILTERS);
-  const [loadAllManifests, setLoadAllManifests] = useState(false);
+  const [suggestions, setSuggestions] = useState({});
+  const [suggestionField, setSuggestionField] = useState(null);
 
-  const requestVersion = useRef(0);
+  const manifestCache = useRef(new Map());
+  const publishedManifests = useRef({});
+  const previousConnection = useRef(connected);
+  const activeLoad = useRef(null);
+  const refreshPending = useRef(false);
   const refreshTimer = useRef(null);
-  const load = useCallback(async () => {
-    const version = ++requestVersion.current;
+  const query = new URLSearchParams({ page, limit: pageSize, grouped });
+  for (const field of ["mawb", "hawb", "clearance", "flight"]) {
+    if (applied[field].trim()) query.set(field, applied[field].trim());
+  }
+  if (applied.from) query.set("start", `${applied.from}:00+07:00`);
+  if (applied.to) query.set("end", new Date(Date.parse(`${applied.to}:00+07:00`) + 60_000).toISOString());
+  const tablePath = `/awb/table?${query}`;
+
+  const load = useCallback(async function loadAwbs() {
+    if (activeLoad.current) {
+      refreshPending.current = true;
+      return;
+    }
+    const controller = new AbortController();
+    activeLoad.current = controller;
     try {
-      const d = await api("/awb?include_clearance=true");
-      if (version !== requestVersion.current) return;
-      d.items.sort((x, y) => y.id - x.id); // terbaru di atas (desc)
-      setItems(d.items);
+      const data = await api(tablePath, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      const lastPage = Math.max(1, Math.ceil(data.row_count / pageSize));
+      if (page > lastPage) {
+        setPage(lastPage);
+        return;
+      }
+      setResult({ path: tablePath, data });
       setError(null);
-      setAttempt((n) => n + 1);
-    } catch { if (version === requestVersion.current) setError("Daftar AWB tidak dapat dimuat. Data yang ditampilkan mungkin tidak terbaru."); }
-  }, []);
+    } catch {
+      if (!controller.signal.aborted) setError("Daftar AWB tidak dapat dimuat. Data yang ditampilkan mungkin tidak terbaru.");
+    } finally {
+      if (activeLoad.current === controller) {
+        activeLoad.current = null;
+        if (refreshPending.current) {
+          refreshPending.current = false;
+          void loadAwbs();
+        }
+      }
+    }
+  }, [tablePath, page, pageSize]);
   const scheduleLoad = useCallback(() => {
     clearTimeout(refreshTimer.current);
     refreshTimer.current = setTimeout(load, 100);
   }, [load]);
 
   useEffect(() => {
-    scheduleLoad();
+    void load();
     const unsubscribe = onEvent((event) => { if (shouldRefreshAwbs(event)) scheduleLoad(); });
-    return () => { clearTimeout(refreshTimer.current); requestVersion.current += 1; unsubscribe(); };
-  }, [scheduleLoad, onEvent]);
-  useEffect(() => { if (connected) scheduleLoad(); }, [connected, scheduleLoad]);
+    return () => {
+      clearTimeout(refreshTimer.current);
+      activeLoad.current?.abort();
+      activeLoad.current = null;
+      refreshPending.current = false;
+      unsubscribe();
+    };
+  }, [load, scheduleLoad, onEvent]);
+  useEffect(() => {
+    if (connected && !previousConnection.current) scheduleLoad();
+    previousConnection.current = connected;
+  }, [connected, scheduleLoad]);
+
+  const currentPage = result?.path === tablePath ? result.data : null;
+  const items = currentPage?.items ?? EMPTY_ITEMS;
+  const loading = currentPage === null && !error;
+  const totalPages = Math.max(1, Math.ceil((result?.data.row_count ?? 0) / pageSize));
+  const suggestionQuery = suggestionField ? filters[suggestionField].trim() : "";
+  useEffect(() => {
+    if (!suggestionField) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams({ field: suggestionField, q: suggestionQuery });
+      void api(`/awb/table-suggestions?${params}`, { signal: controller.signal })
+        .then((options) => {
+          if (!controller.signal.aborted) setSuggestions((current) => ({ ...current, [suggestionField]: options }));
+        })
+        .catch(() => {});
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [suggestionField, suggestionQuery]);
 
   const remove = async (id) => {
     try {
@@ -98,61 +159,45 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
     }
   };
 
-  // DataTables: global search + length menu + paginate
-  const q = search.trim().toLowerCase();
-  const matches = (a) => [a.awb_number, a.hawb_number, a.part, a.total, a.status, a.status === "PAIRED" ? "complete" : "", a.parcel?.idx, a.clearance_types?.join(", ")].some((v) => String(v ?? "").toLowerCase().includes(q));
-  const manifestFilter = Boolean(applied.flight.trim());
-  const filteredItems = items.filter((item) => {
-    const match = (value, query) => String(value ?? "").toLowerCase().includes(query.trim().toLowerCase());
-    const manifest = manifests[item.id]?.data;
-    return match(item.awb_number, applied.mawb) && match(item.hawb_number, applied.hawb)
-      && match(item.clearance_types?.join(", "), applied.clearance) && match(manifest?.flight_no, applied.flight);
-  });
-  const fromTime = applied.from ? Date.parse(`${applied.from}:00+07:00`) : -Infinity;
-  const toTime = applied.to ? Date.parse(`${applied.to}:00+07:00`) + 60_000 : Infinity;
-  const matchesTime = (item) => {
-    if (!applied.from && !applied.to) return true;
-    const timestamp = captureTimestamp(item);
-    return timestamp >= fromTime && timestamp < toTime;
-  };
-  const rows = grouped
-    ? groupAwbs(filteredItems, manifests, { byHawb: true }).filter((group) => group.items.some(matchesTime))
-    : filteredItems.filter(matchesTime);
-  const filtered = !q ? rows : grouped
-    ? rows.filter((group) => group.status.toLowerCase().includes(q) || group.items.some(matches) || group.hawbGroups.some((hawb) => hawb.nomorAju.some((aju) => aju.toLowerCase().includes(q))))
-    : rows.filter(matches);
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pageItems = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
-  const pageKey = JSON.stringify(groupManifestRequests(grouped || manifestFilter || loadAllManifests ? items : pageItems));
+  const pageItems = grouped ? groupAwbs(items, manifests, { byHawb: true }) : items;
+  const pageKey = JSON.stringify(groupManifestRequests(items));
   useEffect(() => {
     let active = true;
-    const queue = JSON.parse(pageKey);
-    setManifests({});
+    const cache = manifestCache.current;
+    const manifestsAtStart = publishedManifests.current;
+    const queue = JSON.parse(pageKey).filter((ids) => ids.some((id) => {
+      const entry = cache.get(id);
+      return !entry?.result || entry.expires <= Date.now() || entry.result !== manifestsAtStart[id];
+    }));
     const worker = async () => {
       while (queue.length && active) {
         const ids = queue.shift();
-        try {
-          const result = await api(`/awb/${ids[0]}/manifest`);
-          if (active) setManifests((previous) => ({ ...previous, ...Object.fromEntries(ids.map((id) => [id, result])) }));
-        } catch {
-          if (active) setManifests((previous) => ({ ...previous, ...Object.fromEntries(ids.map((id) => [id, { status: "unavailable" }])) }));
+        let entry = ids.map((id) => cache.get(id)).find((value) => value?.expires > Date.now());
+        if (!entry) {
+          entry = { expires: Infinity };
+          entry.promise = api(`/awb/${ids[0]}/manifest`)
+            .catch(() => ({ status: "unavailable" }))
+            .then((result) => {
+              entry.expires = Date.now() + (result.status === "unavailable" ? 10_000 : 60_000);
+              entry.result = result;
+              return result;
+            });
+        }
+        for (const id of ids) cache.set(id, entry);
+        const result = await entry.promise;
+        if (active) {
+          publishedManifests.current = {
+            ...publishedManifests.current,
+            ...Object.fromEntries(ids.map((id) => [id, result])),
+          };
+          setManifests(publishedManifests.current);
         }
       }
     };
     const concurrency = Math.min(3, queue.length);
     for (let i = 0; i < concurrency; i++) void worker();
     return () => { active = false; };
-  }, [pageKey, attempt]);
-
-  const suggestions = Object.fromEntries(filterFields.map(([key]) => {
-    const values = items.flatMap((item) => key === "clearance" ? item.clearance_types ?? [] : [
-      key === "mawb" ? item.awb_number : key === "hawb" ? item.hawb_number : manifests[item.id]?.data?.flight_no,
-    ]);
-    return [key, [...new Set(values.filter(Boolean))].sort()];
-  }));
-
-  const statusColor = { PAIRED: "text-ok", WAITING: "st-waiting", CANCELLED: "text-muted" };
+  }, [pageKey, items]);
 
   return (
     <div className="data-workspace grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 w-full">
@@ -164,9 +209,10 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
             <button type="button" className={!grouped ? "btn-clay" : "btn-ghost"} aria-pressed={!grouped} onClick={() => { setGrouped(false); setPage(1); }}>Non-Grouping</button>
           </div>
         </div>
-        <TableFilterForm fields={filterFields} values={filters} suggestions={suggestions}
-          onFieldFocus={(key) => { if (key === "flight") setLoadAllManifests(true); }}
-          onChange={(key, value) => setFilters((current) => ({ ...current, [key]: value }))} onApply={() => {
+        <TableFilterForm fields={filterFields} values={filters}
+          suggestions={Object.fromEntries(filterFields.map(([key]) => [key, suggestions[key] ?? EMPTY_ITEMS]))}
+          onFieldFocus={setSuggestionField}
+          onChange={(key, value) => { setSuggestionField(key); setFilters((current) => ({ ...current, [key]: value })); }} onApply={() => {
           const from = normalizeTime(filters.from);
           const to = normalizeTime(filters.to);
           if (from === null || to === null) {
@@ -200,7 +246,7 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
           {dateError && <p role="alert" className="text-bad text-xs mt-2">{dateError}</p>}
         </TableFilterForm>
       </section>
-    <div className="panel awb-table-panel w-full">
+    <div className="panel awb-table-panel awb-queue-table w-full">
       {error && <p role="alert" className="text-bad text-[11.5px] my-2">{error} <button className="manifest-retry" onClick={load}>Coba lagi</button></p>}
 
       {/* DataTables top bar: length menu kiri, search kanan */}
@@ -217,16 +263,16 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
         </label>
       </div>
 
-      <PaginatedTable compact label="Tabel AWB, dapat digeser horizontal" page={safePage} totalPages={totalPages} onPageChange={setPage}
-        recordLabel="AWB" recordCount={grouped ? filtered.reduce((count, group) => count + group.items.length, 0) : filtered.length}
-        groupCount={grouped ? filtered.length : undefined}>
+      <PaginatedTable label="Tabel AWB, dapat digeser horizontal" page={page} totalPages={totalPages} onPageChange={setPage}
+        recordLabel="AWB" recordCount={result?.data.record_count ?? 0}
+        groupCount={grouped ? result?.data.row_count ?? 0 : undefined}>
         <thead>
-          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th></tr> :
-          <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Pieces</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Status</th><th>Waktu X-ray (WIB)</th>{!readOnly && <th>Aksi</th>}</tr>}
+          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th></tr> :
+          <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Pieces</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th>{!readOnly && <th>Aksi</th>}</tr>}
         </thead>
         <tbody>
           {grouped ? pageItems.map((group, i) => <tr key={group.items[0].id} className="cursor-pointer" onClick={() => onOpenDetail?.(group.items[0].id)}>
-            <td className="muted">{(safePage - 1) * pageSize + i + 1}</td>
+            <td className="muted">{(page - 1) * pageSize + i + 1}</td>
             <td><strong>{group.mawb || "—"}</strong></td>
             <td><button type="button" className="awb-number" onClick={(event) => { event.stopPropagation(); onOpenDetail?.(group.items[0].id); }}>
               {group.hawbGroups[0].hawb || "—"}
@@ -236,15 +282,20 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
             <td title={group.origin === null ? "Manifest tidak tersedia" : undefined}>{group.origin ?? "…"}</td>
             <td>{warehouse === "bgd" ? "IDCGK" : group.destination || "—"}</td>
             <td>{group.scanned} / {group.status === "LOADING" ? "…" : group.expected ?? "tidak tersedia"}</td>
-            <td><span className={`awb-status ${group.status === "COMPLETE" ? "text-ok" : group.status === "INCOMPLETE" ? "st-incomplete" : group.status === "OVER EXPECTED" ? "text-bad" : "st-waiting"}`}>{group.status}</span></td>
+            <td><StatusBadge status={group.status} /></td>
             <td>{captureRange(group.items)}</td>
+            <td><span className="inline-flex gap-1">
+              {[...new Set(group.items.map((item) => (item.status_ceisa ?? "waiting").toUpperCase()))].map((status) =>
+                <StatusBadge key={status} status={status} />)}
+            </span></td>
+            <td>{[...new Set(group.items.map((item) => item.ceisa_response).filter(Boolean))].join(" · ") || "—"}</td>
           </tr>) : pageItems.map((a, i) => {
             const captured = captureTimestamp(a);
             const canDelete = a.status !== "PAIRED";
             const title = canDelete ? "Hapus permanen" : "Hapus permanen (force — paket terkait jadi tanpa AWB, tercatat di audit)";
             return (
               <tr key={a.id} className="cursor-pointer" onClick={() => onOpenDetail?.(a.id)}>
-                <td className="muted">{(safePage - 1) * pageSize + i + 1}</td>
+                <td className="muted">{(page - 1) * pageSize + i + 1}</td>
                 <td><button className="awb-number" onClick={(e) => { e.stopPropagation(); onOpenDetail?.(a.id); }}>{a.awb_number}</button></td>
                 <td>{a.hawb_number ?? "—"}</td>
                 <td>{manifests[a.id]?.data?.nomor_aju || "—"}</td>
@@ -252,8 +303,10 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
                 <td>{a.clearance_types?.join(", ") || "—"}</td>
                 <td title={manifests[a.id]?.status === "unavailable" ? "Manifest tidak tersedia" : undefined}>{manifests[a.id] ? (manifests[a.id].data?.origin ?? "—") : "…"}</td>
                 <td>{warehouse === "bgd" ? "IDCGK" : manifests[a.id] ? manifests[a.id].data?.destination || "—" : "…"}</td>
-                <td><span className={`awb-status ${statusColor[a.status] ?? ""}`}>{a.status === "PAIRED" ? "COMPLETE" : a.status}</span></td>
+                <td><StatusBadge status={a.status}>{a.status === "PAIRED" ? "COMPLETE" : a.status}</StatusBadge></td>
                 <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
+                <td><StatusBadge status={(a.status_ceisa ?? "waiting").toUpperCase()} /></td>
+                <td>{a.ceisa_response || "—"}</td>
                 {!readOnly && <td>
                   <button
                     className="awb-row-delete"
@@ -267,8 +320,8 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
               </tr>
             );
           })}
-          {filtered.length === 0 && (
-            <tr><td colSpan={grouped || readOnly ? 10 : 11} className="muted text-center !py-10">Tidak ada data AWB yang cocok.</td></tr>
+          {pageItems.length === 0 && (
+            <tr><td colSpan={grouped || readOnly ? 12 : 13} className="muted text-center !py-10">{loading ? "Memuat daftar AWB…" : error ? "Daftar belum tersedia." : "Tidak ada data AWB yang cocok."}</td></tr>
           )}
         </tbody>
       </PaginatedTable>

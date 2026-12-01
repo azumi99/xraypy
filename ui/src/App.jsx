@@ -4,7 +4,8 @@ import { useStream } from "./hooks/useStream";
 import LiveTab from "./components/LiveTab";
 import AwbTab from "./components/AwbTab";
 import MatrixTab from "./components/MatrixTab";
-import { BoxIcon, ClearanceIcon, PrinterIcon, QueueIcon, SettingsIcon, TableIcon, VideoIcon } from "./icons";
+import { BoxIcon } from "./icons";
+import { canOpenMenu, menusForUser, PAGE_TITLES } from "./navigation";
 import AwbDetailPage from "./components/AwbDetailPage";
 import ClearanceTypeTab from "./components/ClearanceTypeTab";
 import LabelsTab from "./components/LabelsTab";
@@ -13,19 +14,6 @@ import { warehousePath } from "./routes";
 import SettingsTab from "./components/SettingsTab";
 import UsersTab from "./components/UsersTab";
 const Dashboard = lazy(() => import("./components/Dashboard"));
-
-const TABS = [
-  { path: "/dashboard", label: "Dashboard", icon: <BoxIcon /> },
-  { path: "/live", label: "Xray", icon: <VideoIcon /> },
-  { path: "/awb", label: "Queue AWB", icon: <QueueIcon /> },
-  { path: "/matrix", label: "Matrix", icon: <TableIcon /> },
-  { path: "/labels", label: "Print Label", icon: <PrinterIcon /> },
-  { path: "/clearance-type", label: "Clearance Type", icon: <ClearanceIcon /> },
-  { path: "/users", label: "Manajemen User", icon: <SettingsIcon /> },
-  { path: "/settings", label: "Setting", icon: <SettingsIcon /> },
-];
-
-const PAGE_TITLES = { "/dashboard": "Dashboard", "/live": "Xray", "/awb": "Queue AWB", "/matrix": "Matrix", "/labels": "Print Label", "/clearance-type": "Clearance Type", "/settings": "Setting", "/users": "Manajemen User" };
 
 /** Router ringan berbasis History API — URL ikut berubah ke /namahalaman. */
 export function usePathRoute() {
@@ -204,9 +192,13 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
   const labelsPath = warehousePath("/labels", user.access);
   const guidePath = `${labelsPath}/guide`;
   const clearancePath = warehousePath("/clearance-type", user.access);
-  const canonicalPath = admin ? warehousePath("/users", user.access) : printOnly ? ([guidePath, clearancePath].includes(requestedPath) ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPath.slice(user.access.length + 1))
+  const menus = menusForUser(user);
+  const rolePath = admin ? warehousePath("/users", user.access) : printOnly ? ([guidePath, clearancePath].includes(requestedPath) ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPath.slice(user.access.length + 1))
     ? warehousePath("/dashboard", user.access)
     : requestedPath === warehousePath("/users", user.access) ? warehousePath("/dashboard", user.access) : requestedPath;
+  const canonicalPath = user.menu_access == null || canOpenMenu(requestedPath.slice(user.access.length + 1), menus)
+    ? (user.menu_access == null ? rolePath : requestedPath)
+    : warehousePath(menus[0]?.path ?? "/no-access", user.access);
   const path = canonicalPath.slice(user.access.length + 1);
   const showingPrintGuide = path === "/labels/guide";
   const navigate = (to) => navigateRoute(`/${user.access}${to}`);
@@ -217,7 +209,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
     }
   }, [canonicalPath, currentPath]);
   const tab = path.replace(/^\/+/, "").split("/")[0] || "live";
-  const activePath = `/${tab}` in PAGE_TITLES ? `/${tab}` : "/live";
+  const activePath = path === "/no-access" ? path : `/${tab}` in PAGE_TITLES ? `/${tab}` : "/live";
   const awbDetailMatch = path.match(/^\/awb\/(\d+)$/);
   const awbDetailId = awbDetailMatch ? Number(awbDetailMatch[1]) : null;
   const [session, setSession] = useState(null);
@@ -227,11 +219,13 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
     try { return localStorage.getItem("xray-theme") === "light" ? "light" : "dark"; }
     catch { return "dark"; }
   });
-  const { frames, connected, waitingEventsAvailable, onEvent } = useStream(!printOnly && !admin);
+  const liveAccess = menus.some((menu) => menu.path === "/live");
+  const streamAccess = menus.some((menu) => ["/live", "/dashboard", "/awb", "/matrix"].includes(menu.path));
+  const { frames, connected, waitingEventsAvailable, onEvent } = useStream(streamAccess);
 
   const refreshSession = useCallback(async () => {
-    if (!printOnly && !admin) setSession(await api("/session/state").catch(() => null));
-  }, [printOnly, admin]);
+    if (streamAccess) setSession(await api("/session/state").catch(() => null));
+  }, [streamAccess]);
 
   useEffect(() => { refreshSession(); }, [refreshSession]);
   useEffect(() => {
@@ -267,7 +261,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
         </div>
         <div id="operator-menu" className={`${menuOpen ? "flex" : "hidden"} flex-col gap-4 md:flex md:flex-1 md:gap-6`}>
         <nav aria-label="Navigasi utama" className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
-          {TABS.filter((tab) => admin ? tab.path === "/users" : tab.path !== "/users" && (printOnly ? ["/labels", "/clearance-type"].includes(tab.path) : !readOnly || ["/dashboard", "/awb", "/matrix", "/labels"].includes(tab.path))).map((t) => (
+          {menus.map((t) => (
             <button
               key={t.path}
               className={`side-nav-item !w-full min-h-11 ${activePath === t.path ? "active" : ""}`}
@@ -287,7 +281,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
             <button type="button" className="sidebar-logout" onClick={onLogout} disabled={logoutPending}>{logoutPending ? "Memuat..." : "Logout"}</button>
             {logoutError && <p role="alert" className="text-sm text-red-400">{logoutError}</p>}
           </div>
-          {!printOnly && !admin && <div className="sidebar-status">
+          {streamAccess && <div className="sidebar-status">
             <div className="sidebar-status-row"><span>Koneksi</span><strong className={connected ? "sidebar-connected" : ""}><span className="sidebar-status-dot" />{connected ? "Terhubung" : "Terputus"}</strong></div>
             <div className="sidebar-status-row"><span>Sesi</span><strong>{session?.running ? "Aktif" : "Tidak aktif"}</strong></div>
             <div className="sidebar-session-info">{session?.batch_id ?? "Belum ada sesi"} · {session?.parcel_count ?? 0} paket</div>
@@ -323,20 +317,21 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
           </div>
         </div>
         <main className="p-4 sm:px-7 pb-7 w-full min-w-0">
+          {activePath === "/no-access" && <p className="panel" role="status">Belum ada menu yang diberikan ke akun ini.</p>}
           {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} /></Suspense>}
-          {!readOnly && !printOnly && !admin && <div hidden={activePath !== "/live"}>
+          {liveAccess && <div hidden={activePath !== "/live"}>
             <LiveTab key={user.access} warehouse={user.access} frames={frames} session={session}
               visible={activePath === "/live"} onSessionChange={refreshSession} onEvent={onEvent}
               connected={connected} waitingEventsAvailable={waitingEventsAvailable} />
           </div>}
           {activePath === "/awb" && !awbDetailId && (
-            <AwbTab warehouse={user.access} readOnly={readOnly} onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />
+            <AwbTab key={user.access} warehouse={user.access} readOnly={readOnly || printOnly} onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />
           )}
           {activePath === "/matrix" && <MatrixTab key={user.access} onEvent={onEvent} connected={connected} />}
           {activePath === "/labels" && (showingPrintGuide
             ? <PrintLabelGuide labelsPath={labelsPath} />
             : <LabelsTab printOnly={printOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
-          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} readOnly={printOnly} />}
+          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} readOnly={printOnly || readOnly} />}
           {admin && activePath === "/users" && <UsersTab />}
           {activePath === "/settings" && <SettingsTab warehouse={user.access} />}
           {awbDetailId && (
@@ -344,7 +339,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
               key={user.access}
               id={awbDetailId}
               warehouse={user.access}
-              readOnly={readOnly}
+              readOnly={readOnly || printOnly}
               onBack={() => navigate("/awb")}
               onChanged={refreshSession}
             />

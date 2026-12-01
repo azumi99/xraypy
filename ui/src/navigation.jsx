@@ -1,0 +1,37 @@
+import { BoxIcon, ClearanceIcon, PrinterIcon, QueueIcon, SettingsIcon, TableIcon, VideoIcon } from "./icons";
+
+const TABS = [
+  { path: "/dashboard", roles: ["operator", "bc"], label: "Dashboard", icon: <BoxIcon /> },
+  { path: "/live", roles: ["operator"], label: "Xray", icon: <VideoIcon /> },
+  { path: "/awb", roles: ["operator", "bc"], label: "Queue AWB", icon: <QueueIcon /> },
+  { path: "/matrix", roles: ["operator", "bc"], label: "Matrix", icon: <TableIcon /> },
+  { path: "/labels", roles: ["operator", "bc", "label_print"], label: "Print Label", icon: <PrinterIcon /> },
+  { path: "/clearance-type", roles: ["operator", "label_print"], label: "Clearance Type", icon: <ClearanceIcon /> },
+  { path: "/users", roles: ["admin"], label: "Manajemen User", icon: <SettingsIcon /> },
+  { path: "/settings", roles: ["operator"], label: "Setting", icon: <SettingsIcon /> },
+];
+
+export const PAGE_TITLES = Object.fromEntries(TABS.map(({ path, label }) => [path, label]));
+
+export function menusForRole(role = "operator") {
+  return TABS.filter((tab) => tab.roles.includes(role));
+}
+
+export function grantableMenus(role = "operator") {
+  if (role === "operator" || role === "admin") return menusForRole(role);
+  if (role === "bc" || role === "label_print") {
+    return TABS.filter(({ path }) => ["/dashboard", "/awb", "/matrix", "/labels", "/clearance-type"].includes(path));
+  }
+  return [];
+}
+
+export function menusForUser(user) {
+  if (user.menu_access == null) return menusForRole(user.role);
+  return grantableMenus(user.role).filter((menu) => user.menu_access.includes(menu.path));
+}
+
+export function canOpenMenu(path, menus) {
+  return menus.some((menu) => menu.path === path ||
+    (menu.path === "/labels" && path === "/labels/guide") ||
+    (menu.path === "/awb" && /^\/awb\/\d+$/.test(path)));
+}

@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import hmac
+import json
 import secrets
 import sqlite3
 
@@ -48,7 +49,7 @@ class AuthStore:
                 email TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
                 access TEXT NOT NULL CHECK (access IN ('cas', 'bgd')),
                 role TEXT NOT NULL DEFAULT 'operator' CHECK (role IN ('operator', 'bc', 'label_print', 'admin', 'pjt_label_print')),
-                active BOOLEAN NOT NULL DEFAULT TRUE, session_version INTEGER NOT NULL DEFAULT 0, pjt_code TEXT
+                active BOOLEAN NOT NULL DEFAULT TRUE, session_version INTEGER NOT NULL DEFAULT 0, pjt_code TEXT, menu_access TEXT
             )"""
             with self.sqlite:
                 self.sqlite.execute("BEGIN")
@@ -68,6 +69,8 @@ class AuthStore:
                         f"SELECT email, password_hash, access, {values} FROM auth_users_previous"
                     )
                     self.sqlite.execute("DROP TABLE auth_users_previous")
+                if "menu_access" not in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:
+                    self.sqlite.execute("ALTER TABLE auth_users ADD COLUMN menu_access TEXT")
                 self.sqlite.executemany("INSERT OR IGNORE INTO auth_users (email, password_hash, access, role) VALUES (?, ?, ?, ?)", users)
         else:
             async with self.store._pool.acquire() as conn:
@@ -75,21 +78,26 @@ class AuthStore:
 
     async def get(self, email):
         if self.sqlite is not None:
-            row = self.sqlite.execute("SELECT email, password_hash, access, role, active, session_version, pjt_code FROM auth_users WHERE email = ?", (email,)).fetchone()
-            return dict(zip(("email", "password_hash", "access", "role", "active", "session_version", "pjt_code"), row, strict=True)) if row else None
+            row = self.sqlite.execute("SELECT email, password_hash, access, role, active, session_version, pjt_code, menu_access FROM auth_users WHERE email = ?", (email,)).fetchone()
+            if row is None:
+                return None
+            keys = ("email", "password_hash", "access", "role", "active", "session_version", "pjt_code", "menu_access")
+            result = dict(zip(keys, row, strict=True))
+            result["menu_access"] = json.loads(result["menu_access"]) if result["menu_access"] is not None else None
+            return result
         async with self.store._pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT email, password_hash, access, role, active, session_version, pjt_code FROM cv.auth_users WHERE email = $1", email)
+            row = await conn.fetchrow("SELECT email, password_hash, access, role, active, session_version, pjt_code, menu_access FROM cv.auth_users WHERE email = $1", email)
             return dict(row) if row else None
 
     async def list_users(self):
         if self.sqlite is not None:
-            rows = self.sqlite.execute("SELECT email, access, role, active, pjt_code FROM auth_users ORDER BY email").fetchall()
-            return [{"email": email, "access": access, "role": "label_print" if role == "pjt_label_print" else role, "active": bool(active), **({"pjt_code": pjt_code} if pjt_code else {})}
-                    for email, access, role, active, pjt_code in rows]
+            rows = self.sqlite.execute("SELECT email, access, role, active, pjt_code, menu_access FROM auth_users ORDER BY email").fetchall()
+            return [{"email": email, "access": access, "role": "label_print" if role == "pjt_label_print" else role, "active": bool(active), **({"pjt_code": pjt_code} if pjt_code else {}), **({"menu_access": json.loads(menus)} if menus is not None else {})}
+                    for email, access, role, active, pjt_code, menus in rows]
         async with self.store._pool.acquire() as conn:
-            return [{key: value for key, value in row.items() if key != "pjt_code" or value is not None}
+            return [{key: value for key, value in row.items() if key not in ("pjt_code", "menu_access") or value is not None}
                     for row in await conn.fetch(
-                "SELECT email, access, CASE WHEN role='pjt_label_print' THEN 'label_print' ELSE role END AS role, active, pjt_code FROM cv.auth_users ORDER BY email"
+                "SELECT email, access, CASE WHEN role='pjt_label_print' THEN 'label_print' ELSE role END AS role, active, pjt_code, menu_access FROM cv.auth_users ORDER BY email"
             )]
 
     async def list_pjt_codes(self, access):
@@ -104,38 +112,41 @@ class AuthStore:
                 "AND pjt_code IS NOT NULL ORDER BY pjt_code", access
             )]
 
-    async def create_user(self, email, access, role, password, pjt_code=None):
+    async def create_user(self, email, access, role, password, pjt_code=None, menu_access=None):
         role = "pjt_label_print" if role == "label_print" and pjt_code else role
         hashed = await asyncio.to_thread(hash_password, password)
         if self.sqlite is not None:
             with self.sqlite:
                 result = self.sqlite.execute(
-                    "INSERT OR IGNORE INTO auth_users (email, password_hash, access, role, pjt_code) VALUES (?, ?, ?, ?, ?)",
-                    (email, hashed, access, role, pjt_code),
+                    "INSERT OR IGNORE INTO auth_users (email, password_hash, access, role, pjt_code, menu_access) VALUES (?, ?, ?, ?, ?, ?)",
+                    (email, hashed, access, role, pjt_code, json.dumps(menu_access) if menu_access is not None else None),
                 )
             return result.rowcount == 1
         async with self.store._pool.acquire() as conn:
             return await conn.fetchval(
-                "INSERT INTO cv.auth_users (email, password_hash, access, role, pjt_code) VALUES ($1, $2, $3, $4, $5) "
-                "ON CONFLICT (email) DO NOTHING RETURNING email", email, hashed, access, role, pjt_code,
+                "INSERT INTO cv.auth_users (email, password_hash, access, role, pjt_code, menu_access) VALUES ($1, $2, $3, $4, $5, $6) "
+                "ON CONFLICT (email) DO NOTHING RETURNING email", email, hashed, access, role, pjt_code, menu_access,
             ) is not None
 
-    async def update_user(self, email, access, role, active, password, pjt_code=None):
+    async def update_user(self, email, access, role, active, password, pjt_code=None, menu_access=None, *, update_menus=False):
         role = "pjt_label_print" if role == "label_print" and pjt_code else role
         hashed = await asyncio.to_thread(hash_password, password) if password is not None else None
         if self.sqlite is not None:
             with self.sqlite:
                 result = self.sqlite.execute(
                     "UPDATE auth_users SET access=?, role=?, active=?, password_hash=COALESCE(?, password_hash), "
-                    "pjt_code=?, session_version=session_version+1 WHERE email=? AND role <> 'admin'",
-                    (access, role, active, hashed, pjt_code, email),
+                    "pjt_code=?, menu_access=CASE WHEN ? THEN ? WHEN role=? THEN menu_access ELSE NULL END, "
+                    "session_version=session_version+1 WHERE email=? AND role <> 'admin'",
+                    (access, role, active, hashed, pjt_code, update_menus,
+                     json.dumps(menu_access) if menu_access is not None else None, role, email),
                 )
             return result.rowcount == 1
         async with self.store._pool.acquire() as conn:
             return await conn.fetchval(
                 "UPDATE cv.auth_users SET access=$1, role=$2, active=$3, password_hash=COALESCE($4, password_hash), "
-                "pjt_code=$5, session_version=session_version+1 WHERE email=$6 AND role <> 'admin' RETURNING email",
-                access, role, active, hashed, pjt_code, email,
+                "pjt_code=$5, menu_access=CASE WHEN $6::boolean THEN $7::text[] WHEN role=$2 THEN menu_access ELSE NULL END, "
+                "session_version=session_version+1 WHERE email=$8 AND role <> 'admin' RETURNING email",
+                access, role, active, hashed, pjt_code, update_menus, menu_access, email,
             ) is not None
 
     def close(self):

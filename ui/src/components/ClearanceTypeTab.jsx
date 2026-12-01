@@ -1,3 +1,4 @@
+import Badge from "./Badge";
 import { formatTableDate } from "../tableDates";
 import TableFilterForm from "./TableFilterForm";
 import TablePagination from "./TablePagination";
@@ -224,8 +225,7 @@ export default function ClearanceTypeTab({ readOnly = false }) {
                     <td key={key}>
                       {key === "hawb" ? (
                         <span className="inline-flex items-center gap-3 whitespace-nowrap">
-                          <span className="inline-flex min-w-6 items-center justify-center rounded-full bg-sky-800 px-2 py-0.5 text-xs font-bold text-white"
-                            aria-label={`${items.length} data`}>{items.length}</span>
+                          <Badge tone="info" aria-label={`${items.length} data`}>{items.length}</Badge>
                           {hawb}
                         </span>
                       ) : items.every((row) => row[key] === first[key]) ? displayValue(first, key) ?? "—" : "Beragam"}

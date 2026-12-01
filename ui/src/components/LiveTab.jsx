@@ -1,3 +1,4 @@
+import { StatusBadge } from "./Badge";
 import { useCallback, useEffect, useRef, useState } from "react";
 import api, { post } from "../api";
 import SourceSelect from "./SourceSelect";
@@ -145,7 +146,7 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
                 <span className="scan-list-waybill"><span className="scan-list-waybill-label">HAWB</span><span>{awb.hawb_number || "—"}</span></span>
                 <span className="scan-list-pieces">{awb.part != null ? `Piece ${awb.part} dari ${awb.total ?? "—"}` : "Piece —"}</span>
               </span>
-              <span className="scan-list-status">{leaving.includes(awb.id) ? "Tersimpan" : "Waiting"}</span>
+              <StatusBadge status={leaving.includes(awb.id) ? "Tersimpan" : "Waiting"} />
             </li>
           ))}
         </ol>

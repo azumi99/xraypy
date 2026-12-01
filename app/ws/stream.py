@@ -20,7 +20,8 @@ import cv2
 from fastapi import APIRouter, WebSocket
 
 from ..live import live_resources
-from ..security import authorized, current_session_user, identity, require_operator_ws, session_claims
+from ..menu_access import DATA_MENUS, allowed_menus
+from ..security import authorized, current_session_user, require_operator_ws, session_claims
 from ..warehouse import warehouse_context
 
 logger = logging.getLogger(__name__)
@@ -32,13 +33,13 @@ FRAME_INTERVAL_S = 1 / 10  # max 10 fps to the browser
 @router.websocket("/ws/push/{view}")
 async def push_screen(ws: WebSocket, view: str) -> None:
     """Browser getDisplayMedia pushes JPEG frames here (binary messages)."""
-    if not await require_operator_ws(ws):
+    user = await require_operator_ws(ws)
+    if not user:
         return
     if view not in ("top", "side"):
         await ws.close(code=1008)
         return
-    user = identity(ws)
-    if user is None or user.get("role") == "bc":
+    if "/live" not in allowed_menus(user):
         await ws.close(code=1008)
         return
     token = warehouse_context.set(user["access"])
@@ -66,10 +67,11 @@ async def push_screen(ws: WebSocket, view: str) -> None:
 
 @router.websocket("/ws/stream")
 async def stream(ws: WebSocket) -> None:
-    if not await require_operator_ws(ws):
+    user = await require_operator_ws(ws)
+    if not user:
         return
-    user = identity(ws)
-    if user is None:
+    menus = allowed_menus(user)
+    if not DATA_MENUS.intersection(menus):
         await ws.close(code=1008)
         return
     token = warehouse_context.set(user["access"])
@@ -101,7 +103,7 @@ async def stream(ws: WebSocket) -> None:
                 event = None
             now = asyncio.get_event_loop().time()
             if now - last_frame >= FRAME_INTERVAL_S:
-                show_preview = pipeline is not None and user.get("role") != "bc"
+                show_preview = pipeline is not None and "/live" in menus
                 frame = pipeline.latest_annotated() if show_preview else None
                 side = pipeline.latest_annotated_side() if show_preview else None
                 has_preview = frame is not None or side is not None
@@ -122,7 +124,7 @@ async def stream(ws: WebSocket) -> None:
                     await ws.send_json(msg)
                 had_preview = has_preview
                 last_frame = now
-            if event is not None and (user.get("role") != "bc" or event["type"].startswith(("awb.", "parcel.", "session."))):
+            if event is not None and ("/live" in menus or event["type"].startswith(("awb.", "parcel.", "session."))):
                 await ws.send_json(event)
     except Exception as exc:  # noqa: BLE001 — client disconnects land here
         logger.debug("stream closed: %s", exc)

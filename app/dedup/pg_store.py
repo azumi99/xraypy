@@ -11,8 +11,10 @@ import numpy as np
 
 from ..config import Settings
 from ..warehouse import current_warehouse, warehouse_sql
+from .awb_table import contains, page_query, suggestion_query
 from .shape_filter import ShapeFeatures
 from .store import (
+    RECENT_AWB_GROUPS_SQL,
     AwbRecord,
     AwbRequiredError,
     IdentityRecord,
@@ -122,6 +124,13 @@ class PgVectorStore(IdentityStore):
             current_warehouse(), pjt_code,
         )]
 
+    async def clearance_types_by_hawb(self, hawbs: list[str]):
+        return await self._run(
+            """SELECT DISTINCT hawb, clearance_type FROM cv.clearance_type
+               WHERE warehouse=$1 AND hawb=ANY($2::text[])""",
+            current_warehouse(), hawbs,
+        )
+
     async def delete_clearance_type(self, mawb: str, hawb: str) -> bool:
         return bool(await self.delete_clearance_types([(mawb, hawb)]))
 
@@ -179,7 +188,7 @@ class PgVectorStore(IdentityStore):
         rows = await self._run(
             "SELECT i.id AS identity_id, i.crop_ref, i.crop_ref_side, i.awb_id, "
             "a.id, a.awb_number, a.batch_id, a.status, a.parcel_id, a.created_at, "
-            "a.hawb_number, a.part, a.total, a.label_photo_ref, a.timecreated "
+            "a.hawb_number, a.part, a.total, a.label_photo_ref, a.timecreated, a.status_ceisa, a.ceisa_response "
             "FROM cv.parcel_identity i LEFT JOIN cv.awb a ON a.id=i.awb_id "
             "WHERE i.crop_ref=$1 OR i.crop_ref_side=$1", ref)
         if len(rows) != 1:
@@ -480,7 +489,8 @@ class PgVectorStore(IdentityStore):
     ) -> AwbRecord | None:
         row = await conn.fetchrow(
             """
-            UPDATE cv.awb SET status='PAIRED', parcel_id=$1, paired_at=now()
+            UPDATE cv.awb SET status='PAIRED', parcel_id=$1, paired_at=now(),
+                status_ceisa=CASE WHEN status_ceisa='waiting' THEN 'queued' ELSE status_ceisa END
             WHERE id = (
                 SELECT id FROM cv.awb
                 WHERE status='WAITING' AND (batch_id IS NULL OR batch_id=$2)
@@ -488,7 +498,7 @@ class PgVectorStore(IdentityStore):
                 LIMIT 1
                 FOR UPDATE
             )
-            RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated
+            RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response
             """,
             parcel_id,
             batch_id,
@@ -636,7 +646,7 @@ class PgVectorStore(IdentityStore):
             """
             INSERT INTO cv.awb (awb_number, batch_id, hawb_number, part, total, timecreated)
             VALUES ($1,$2,$3,$4,$5,CASE WHEN $6::boolean THEN now() ELSE NULL END)
-            RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated
+            RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response
             """,
             awb_number,
             batch_id,
@@ -650,14 +660,44 @@ class PgVectorStore(IdentityStore):
     async def list_awbs(self, status: str | None = None) -> list[AwbRecord]:
         if status:
             rows = await self._run(
-                "SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated FROM cv.awb WHERE status=$1 ORDER BY created_at, id",
+                "SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response FROM cv.awb WHERE status=$1 ORDER BY created_at, id",
                 status,
             )
         else:
             rows = await self._run(
-                "SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated FROM cv.awb ORDER BY created_at"
+                "SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response FROM cv.awb ORDER BY created_at"
             )
         return [_map_awb(r) for r in rows]
+
+    async def awb_table_page(self, **options):
+        query, params = page_query(postgres=True, warehouse=current_warehouse(), **options)
+        rows = await self._run(query, *params)
+        return [_map_awb(row) for row in rows if row["id"] is not None], int(rows[0]["records"]), rows[0]["row_count"]
+
+    async def awb_table_suggestions(self, field: str, query: str):
+        params = (contains(query), current_warehouse()) if field == "clearance" else (contains(query),)
+        rows = await self._run(suggestion_query(field, postgres=True), *params)
+        return [row["value"] for row in rows]
+
+    async def recent_awbs(self, limit: int, *, grouped: bool = False) -> list[AwbRecord]:
+        if grouped:
+            rows = await self._run(RECENT_AWB_GROUPS_SQL.format(table="cv.awb", limit="$1"), limit)
+            return [_map_awb(row) for row in rows]
+        rows = await self._run(
+            """SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total,
+                      label_photo_ref, timecreated, status_ceisa, ceisa_response
+               FROM cv.awb ORDER BY id DESC LIMIT $1""",
+            limit,
+        )
+        return [_map_awb(row) for row in rows]
+
+    async def get_awb(self, awb_id: int) -> AwbRecord | None:
+        row = await self._runrow(
+            """SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total,
+                      label_photo_ref, timecreated, status_ceisa, ceisa_response FROM cv.awb WHERE id=$1""",
+            awb_id,
+        )
+        return _map_awb(row) if row is not None else None
 
     async def attach_label_photo(self, awb_id: int, ref: str) -> bool:
         row = await self._runrow(
@@ -711,4 +751,6 @@ def _map_awb(row) -> AwbRecord:
         total=row["total"],
         label_photo_ref=row.get("label_photo_ref"),
         timecreated=row.get("timecreated"),
+        status_ceisa=row.get("status_ceisa", "waiting"),
+        ceisa_response=row.get("ceisa_response"),
     )

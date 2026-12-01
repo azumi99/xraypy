@@ -1,0 +1,95 @@
+"""Role defaults and per-account menu grants."""
+
+import re
+
+ROLE_MENUS = {
+    "admin": ("/users",),
+    "operator": ("/dashboard", "/live", "/awb", "/matrix", "/labels", "/clearance-type", "/settings"),
+    "bc": ("/dashboard", "/awb", "/matrix", "/labels"),
+    "label_print": ("/labels", "/clearance-type"),
+    "pjt_label_print": ("/labels", "/clearance-type"),
+}
+READ_ONLY_MENUS = ("/dashboard", "/awb", "/matrix", "/labels", "/clearance-type")
+GRANTABLE_MENUS = {
+    **ROLE_MENUS,
+    "bc": READ_ONLY_MENUS,
+    "label_print": READ_ONLY_MENUS,
+    "pjt_label_print": READ_ONLY_MENUS,
+}
+DATA_MENUS = {"/dashboard", "/live", "/awb", "/matrix"}
+AWB_READ_MENUS = {"/dashboard", "/awb", "/matrix"}
+
+
+def allowed_menus(user):
+    role = user.get("role") or "operator"
+    custom = user.get("menu_access")
+    if custom is None:
+        return ROLE_MENUS.get(role, ())
+    return tuple(menu for menu in GRANTABLE_MENUS.get(role, ()) if menu in custom)
+
+
+def page_allowed(path, menus):
+    if path == "/no-access":
+        return not menus
+    if path in menus:
+        return True
+    if path == "/labels/guide":
+        return "/labels" in menus
+    return path.startswith("/awb/") and path.removeprefix("/awb/").isdigit() and "/awb" in menus
+
+
+def api_allowed(path, method, menus):
+    allowed = set(menus)
+    if path.startswith("/api/auth/"):
+        return True
+    if path.startswith(("/api/labels/", "/api/clearance-types/", "/api/settings/")) or path in (
+        "/api/labels", "/api/clearance-types",
+    ):
+        root = path.split("/")[2]
+        return {"labels": "/labels", "clearance-types": "/clearance-type", "settings": "/settings"}[root] in allowed
+    if path == "/api/awb/matrix/export":
+        return "/matrix" in allowed
+    if path in ("/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent"):
+        return "/awb" in allowed
+    if path == "/api/awb/waiting":
+        return "/live" in allowed
+    if (path == "/api/awb" and method in ("GET", "HEAD")) or (
+        path.startswith("/api/awb/") and path.endswith("/manifest")
+    ):
+        return bool(allowed & AWB_READ_MENUS)
+    if path.startswith("/api/awb/") or path == "/api/awb":
+        return "/awb" in allowed
+    if path.startswith("/api/session/"):
+        if path == "/api/session/state":
+            return bool(allowed & DATA_MENUS)
+        if path == "/api/session/batches":
+            return "/dashboard" in allowed
+        return "/live" in allowed
+    if path == "/api/sources" or path.startswith("/api/dedup/"):
+        return "/live" in allowed
+    if path in ("/api/sync/photo", "/api/sync/status", "/crops") or path.startswith("/crops/"):
+        return bool(allowed & {"/awb", "/live", "/settings"})
+    if path == "/api/photos/sync":
+        return "/settings" in allowed
+    if path == "/api/health":
+        return bool(allowed)
+    return False
+
+
+def granted_read_allowed(path, method, user):
+    """Provide the read endpoints used by newly granted operational menus."""
+    if user.get("menu_access") is None or not api_allowed(path, method, allowed_menus(user)):
+        return False
+    if method == "POST":
+        return path == "/api/awb/matrix/export"
+    if method not in ("GET", "HEAD"):
+        return False
+    return (
+        path.startswith("/crops/")
+        or path in {
+            "/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent",
+            "/api/session/state", "/api/session/batches", "/api/sync/status", "/api/sync/photo",
+            "/api/clearance-types",
+        }
+        or bool(re.fullmatch(r"/api/awb/[0-9]+(?:/manifest|/xray-preview/(?:top|side))?", path))
+    )

@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .menu_access import GRANTABLE_MENUS
 from .pjt import normalize_pjt_code
 from .security import identity
 
@@ -17,6 +18,7 @@ class UserAccess(BaseModel):
     role: Literal["operator", "bc", "label_print"]
 
     pjt_code: str | None = None
+    menu_access: list[str] | None = Field(default=None, max_length=8)
 
     @model_validator(mode="after")
     def validate_pjt(self):
@@ -26,6 +28,11 @@ class UserAccess(BaseModel):
             self.pjt_code = normalize_pjt_code(self.pjt_code)
         else:
             self.pjt_code = None
+        if self.menu_access is not None:
+            allowed = GRANTABLE_MENUS[self.role]
+            if any(menu not in allowed for menu in self.menu_access):
+                raise ValueError("Menu ini tidak bisa diberikan ke role akun")
+            self.menu_access = [menu for menu in allowed if menu in self.menu_access]
         return self
 
 
@@ -60,13 +67,22 @@ async def list_users(request: Request):
 
 @router.post("", status_code=201)
 async def create_user(body: CreateUser, request: Request):
-    if not await admin_store(request).create_user(body.email, body.access, body.role, body.password, body.pjt_code):
+    if not await admin_store(request).create_user(body.email, body.access, body.role, body.password, body.pjt_code, body.menu_access):
         raise HTTPException(409, "Email sudah terdaftar")
-    return {"email": body.email, "access": body.access, "role": body.role, "active": True, **({"pjt_code": body.pjt_code} if body.pjt_code else {})}
+    return {"email": body.email, "access": body.access, "role": body.role, "active": True, **({"pjt_code": body.pjt_code} if body.pjt_code else {}), **({"menu_access": body.menu_access} if body.menu_access is not None else {})}
 
 
 @router.put("/{email}")
 async def update_user(email: str, body: UpdateUser, request: Request):
-    if not await admin_store(request).update_user(email, body.access, body.role, body.active, body.password, body.pjt_code):
+    store = admin_store(request)
+    if not await store.update_user(
+        email, body.access, body.role, body.active, body.password, body.pjt_code,
+        body.menu_access, update_menus="menu_access" in body.model_fields_set,
+    ):
         raise HTTPException(404, "Akun yang bisa dikelola tidak ditemukan")
-    return {"email": email, "access": body.access, "role": body.role, "active": body.active, **({"pjt_code": body.pjt_code} if body.pjt_code else {})}
+    saved = await store.get(email)
+    return {
+        "email": email, "access": saved["access"], "role": body.role, "active": bool(saved["active"]),
+        **({"pjt_code": saved["pjt_code"]} if saved["pjt_code"] else {}),
+        **({"menu_access": saved["menu_access"]} if saved["menu_access"] is not None else {}),
+    }

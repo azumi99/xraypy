@@ -59,13 +59,16 @@ async def test_last_idx_resume(dedup, store):
 
 async def test_awb_fifo_order(dedup, store):
     for n in ("A1", "A2", "A3"):
-        await store.insert_awb(n)
+        awb = await store.insert_awb(n)
+        assert awb.status_ceisa == "waiting"
+        assert awb.ceisa_response is None
     got = []
     for i in range(3):
         d = await dedup.process_parcel(
             batch_id="B", track_id=i + 1, crop_bgra=make_bgra(seed=200 + i, value=70 + i * 30)
         )
         assert d.status == "NEW", d.status
+        assert d.awb.status_ceisa == "queued"
         got.append(d.awb.awb_number)
     assert got == ["A1", "A2", "A3"]
 

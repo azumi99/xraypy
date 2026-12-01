@@ -17,16 +17,16 @@ from typing import Annotated, Any, Literal
 import cv2
 import jwt
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from ..live import live_resources
 from ..photo_delivery import deliver_photo
 from ..security import identity, require_operator
 from ..warehouse import current_warehouse
-from .manifest import fetch_manifest, mawb_candidates
+from .manifest import fetch_manifest, mawb_candidates, search_flights
 from .service import AwbPairedError
 
 logger = logging.getLogger(__name__)
@@ -262,12 +262,67 @@ def export_matrix(body: MatrixExportBody, _: None = Depends(require_operator)) -
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers=headers)
 
 
+@router.get("/recent")
+async def list_recent(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
+    grouped: bool = False,
+    _: None = Depends(require_operator),
+) -> dict[str, Any]:
+    items = await request.app.state.store.recent_awbs(limit, grouped=grouped)
+    return await _dump_table(request, items)
+
+
+@router.get("/table")
+async def list_table(
+    request: Request,
+    page: Annotated[int, Query(ge=1, le=100_000_000)] = 1,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
+    grouped: bool = False,
+    mawb: Annotated[str, Query(max_length=128)] = "",
+    hawb: Annotated[str, Query(max_length=128)] = "",
+    clearance: Annotated[str, Query(max_length=128)] = "",
+    flight: Annotated[str, Query(max_length=128)] = "",
+    start: AwareDatetime | None = None,
+    end: AwareDatetime | None = None,
+    _: None = Depends(require_operator),
+) -> dict[str, Any]:
+    flight_pairs = None
+    if flight.strip():
+        try:
+            flight_pairs = await search_flights(current_warehouse(), flight.strip())
+        except Exception:
+            logger.exception("flight lookup failed")
+            raise HTTPException(503, "Manifest tidak tersedia untuk filter Flight.") from None
+        if not flight_pairs:
+            return {"items": [], "record_count": 0, "row_count": 0}
+    items, records, rows = await request.app.state.store.awb_table_page(
+        grouped=grouped, page=page, limit=limit, mawb=mawb.strip(), hawb=hawb.strip(),
+        clearance=clearance.strip(), start=start, end=end, flight_pairs=flight_pairs,
+    )
+    return {**await _dump_table(request, items), "record_count": records, "row_count": rows}
+
+
+@router.get("/table-suggestions")
+async def table_suggestions(
+    request: Request,
+    field: Literal["mawb", "hawb", "clearance", "flight"],
+    q: Annotated[str, Query(max_length=128)] = "",
+    _: None = Depends(require_operator),
+) -> list[str]:
+    if field != "flight":
+        return await request.app.state.store.awb_table_suggestions(field, q.strip())
+    try:
+        return await search_flights(current_warehouse(), q.strip(), suggestions=True)
+    except Exception:
+        logger.exception("flight suggestions lookup failed")
+        raise HTTPException(503, "Saran Flight tidak tersedia.") from None
+
+
 @router.get("/{awb_id}")
 async def get_awb(awb_id: int, request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
     """Detail satu AWB + parcel terpasang (untuk halaman /awb/:id)."""
-    service = request.app.state.awb
-    all_awbs = await service.all()
-    target = next((a for a in all_awbs if a.id == awb_id), None)
+    target = await request.app.state.store.get_awb(awb_id)
     if target is None:
         raise HTTPException(status_code=404, detail="AWB not found")
     out = await _dump_detail(request, target)
@@ -433,7 +488,7 @@ async def upload_label_photo(
 
 @router.get("/{awb_id}/manifest")
 async def get_manifest(awb_id: int, request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
-    target = next((a for a in await request.app.state.awb.all() if a.id == awb_id), None)
+    target = await request.app.state.store.get_awb(awb_id)
     if target is None:
         raise HTTPException(status_code=404, detail="AWB not found")
     return await fetch_manifest(identity(request)["access"], target.awb_number, target.hawb_number)
@@ -445,13 +500,25 @@ async def list_all(
 ) -> dict[str, Any]:  # type: ignore[assignment]
     service = request.app.state.awb
     items = await service.all(status)
-    result = await _dump_list(request, items)
-    if include_clearance and items:
-        by_hawb = {}
-        for row in await request.app.state.store.list_clearance_types():
-            by_hawb.setdefault(row["hawb"], set()).add(row["clearance_type"])
-        for item in result["items"]:
-            item["clearance_types"] = sorted(by_hawb.get(item["hawb_number"], ()))
+    if include_clearance:
+        return await _dump_table(request, items)
+    return await _dump_list(request, items)
+
+
+async def _dump_table(request: Request, items) -> dict[str, Any]:
+    if not items:
+        return {"items": []}
+    hawbs = list({item.hawb_number for item in items if item.hawb_number is not None})
+    result, clearance_rows = await asyncio.gather(
+        _dump_list(request, items), request.app.state.store.clearance_types_by_hawb(hawbs),
+    )
+    by_hawb = {}
+    for row in clearance_rows:
+        by_hawb.setdefault(row["hawb"], []).append(row["clearance_type"])
+    for types in by_hawb.values():
+        types.sort()
+    for item in result["items"]:
+        item["clearance_types"] = by_hawb.get(item["hawb_number"], [])
     return result
 
 
@@ -493,6 +560,8 @@ def _dump(a) -> dict[str, Any]:
         "timecreated": timecreated,
         "batch_id": a.batch_id,
         "status": a.status,
+        "status_ceisa": a.status_ceisa,
+        "ceisa_response": a.ceisa_response,
         "parcel_id": a.parcel_id,
         "created_at": created_at,
     }

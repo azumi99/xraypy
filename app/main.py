@@ -33,6 +33,7 @@ from .clearance import router as clearance_router
 from .login_rate_limit import LoginRateLimiter
 from .manifest_tunnels import manifest_tunnels
 from .pipeline import Pipeline
+from .menu_access import allowed_menus, api_allowed, granted_read_allowed, page_allowed
 from .security import (
     COOKIE,
     REFRESH_AFTER,
@@ -194,7 +195,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and user.get("role") == "label_print":
                 if not path.startswith("/api/auth/") and not (
-                    (request.method in ("GET", "HEAD") and path in ("/api/labels", "/api/labels/template", "/api/clearance-types"))
+                    granted_read_allowed(path, request.method, user)
+                    or (request.method in ("GET", "HEAD") and path in ("/api/labels", "/api/labels/template", "/api/clearance-types"))
                     or (request.method == "POST" and path in ("/api/labels/import", "/api/labels/delete-many")
                         and request.state.label_pjt_code)
                 ):
@@ -203,15 +205,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 auth_path = path.startswith("/api/auth/")
                 read_only = request.method in ("GET", "HEAD") and (
                     path.startswith("/crops/")
-                    or path in {"/api/awb", "/api/session/state", "/api/session/batches",
+                    or path in {"/api/awb", "/api/awb/table", "/api/awb/table-suggestions",
+                                "/api/session/state", "/api/session/batches",
                                 "/api/sync/status", "/api/sync/photo", "/api/labels", "/api/labels/template"}
                     or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest|/xray-preview/(?:top|side))?", path)
                 )
                 allowed_post = request.method == "POST" and path in (
                     "/api/awb/matrix/export", "/api/labels/import", "/api/labels/delete-many",
                 )
-                if not auth_path and not read_only and not allowed_post:
+                if not (auth_path or read_only or allowed_post or granted_read_allowed(path, request.method, user)):
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
+            if user and user.get("menu_access") is not None and not api_allowed(
+                path, request.method, allowed_menus(user),
+            ):
+                return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and (path == "/crops" or path.startswith("/crops/")):
                 crop = Path(path.removeprefix("/crops/")).parts
                 is_cas_path = bool(crop) and crop[0].casefold() == "cas"
@@ -383,6 +390,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404)
         page = re.sub(r"^(?:bgd|cas)/", "", full_path)
         user = identity(request)
+        if user:
+            account = await current_session_user(request, session_claims(request))
+            if account and account.get("menu_access") is not None:
+                menus = allowed_menus(account)
+                if not page_allowed(f"/{page}", menus) or not full_path.startswith(f"{user['access']}/"):
+                    target = f"/{user['access']}{menus[0] if menus else '/no-access'}"
+                    return RedirectResponse(target, headers={"Cache-Control": "no-store"})
+                return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
         if user and user.get("role") == "admin" and full_path != f"{user['access']}/users":
             return RedirectResponse(f"/{user['access']}/users", headers={"Cache-Control": "no-store"})
         if user and user.get("role") == "label_print" and full_path not in (

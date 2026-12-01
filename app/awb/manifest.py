@@ -136,3 +136,44 @@ async def mawb_candidates(warehouse, hawb):
         return await asyncio.to_thread(_mawb_lookup, warehouse, hawb.strip())
     except Exception:
         return None
+
+
+def _flight_search(warehouse, query, *, suggestions):
+    pattern = "%" + query.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    conn = _connect(warehouse)
+    try:
+        with conn.cursor() as cursor:
+            if suggestions:
+                cursor.execute(
+                    """SELECT DISTINCT FlightNo AS value FROM imp_hostawb
+                       WHERE FlightNo <> '' AND LOWER(FlightNo) LIKE %s ESCAPE '!'
+                       ORDER BY value LIMIT 10""",
+                    (pattern,),
+                )
+                return [row["value"] for row in cursor.fetchall()]
+            cursor.execute(
+                """SELECT DISTINCT BINARY m.MasterAWB AS mawb, BINARY m.HostAWB AS hawb
+                   FROM imp_hostawb m
+                   WHERE m.MasterAWB <> '' AND m.HostAWB <> '' AND LOWER(m.FlightNo) LIKE %s ESCAPE '!'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM imp_hostawb newer
+                         WHERE newer.MasterAWB=m.MasterAWB AND newer.HostAWB=m.HostAWB
+                           AND BINARY newer.MasterAWB=BINARY m.MasterAWB
+                           AND BINARY newer.HostAWB=BINARY m.HostAWB AND newer.noid>m.noid
+                     )""",
+                (pattern,),
+            )
+            return [
+                tuple(value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+                      for value in (row["mawb"], row["hawb"]))
+                for row in cursor.fetchall()
+            ]
+    finally:
+        conn.close()
+
+
+async def search_flights(warehouse, query, *, suggestions=False):
+    # The CAS manifest schema has no flight number field.
+    if warehouse == "cas":
+        return []
+    return await asyncio.to_thread(_flight_search, warehouse, query, suggestions=suggestions)

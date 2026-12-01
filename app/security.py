@@ -5,6 +5,8 @@ import time
 from urllib.parse import urlsplit
 
 import jwt
+
+from .menu_access import DATA_MENUS, allowed_menus
 from fastapi import HTTPException, Request, WebSocket, status
 
 COOKIE = "cv_session"
@@ -79,6 +81,8 @@ def public_user(user: dict) -> dict:
         result["role"] = "label_print" if role == "pjt_label_print" else role
     if role == "pjt_label_print" and user.get("pjt_code"):
         result["pjt_code"] = user["pjt_code"]
+    if user.get("menu_access") is not None:
+        result["menu_access"] = user["menu_access"]
     return result
 
 
@@ -91,9 +95,9 @@ def require_operator(request: Request) -> None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required")
 
 
-async def require_operator_ws(websocket: WebSocket) -> bool:
+async def require_operator_ws(websocket: WebSocket) -> dict | None:
     user = await current_session_user(websocket, session_claims(websocket)) if same_origin(websocket) else None
-    if user and user["role"] not in ("label_print", "pjt_label_print", "admin"):
-        return True
+    if user and DATA_MENUS.intersection(allowed_menus(user)):
+        return user
     await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="authentication required")
-    return False
+    return None

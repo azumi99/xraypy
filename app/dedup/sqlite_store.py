@@ -20,8 +20,10 @@ import numpy as np
 
 from ..config import Settings
 from ..warehouse import current_warehouse, warehouse_sql
+from .awb_table import GROUP_KEYS, contains, page_query, suggestion_query
 from .shape_filter import ShapeFeatures
 from .store import (
+    RECENT_AWB_GROUPS_SQL,
     AwbRecord,
     AwbRequiredError,
     IdentityRecord,
@@ -99,6 +101,8 @@ CREATE TABLE IF NOT EXISTS awb (
     total INTEGER,
     label_photo_ref TEXT,
     timecreated TEXT,
+    status_ceisa TEXT NOT NULL DEFAULT 'waiting',
+    ceisa_response TEXT,
     batch_id TEXT,
     status TEXT NOT NULL DEFAULT 'WAITING',
     parcel_id INTEGER,
@@ -117,6 +121,8 @@ CREATE TABLE IF NOT EXISTS clearance_type (
     tglawb TEXT, nomor_aju TEXT, pjt_code TEXT,
     PRIMARY KEY (warehouse, mawb, hawb)
 );
+CREATE INDEX IF NOT EXISTS ix_clearance_type_warehouse_hawb
+    ON clearance_type (warehouse, hawb);
 CREATE TABLE IF NOT EXISTS xray_device (
     warehouse TEXT NOT NULL PRIMARY KEY CHECK (warehouse IN ('cas', 'bgd')),
     config TEXT NOT NULL
@@ -193,6 +199,17 @@ class SqliteStore(IdentityStore):
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN label_photo_ref TEXT")
                     if "timecreated" not in cols:
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN timecreated TEXT")
+                    if "status_ceisa" not in cols:
+                        raw.execute(f"ALTER TABLE {table} ADD COLUMN status_ceisa TEXT NOT NULL DEFAULT 'waiting'")
+                        parcel_table = table.replace("awb_", "parcel_identity_")
+                        raw.execute(f"""
+                            UPDATE {table} AS awb SET status_ceisa='queued'
+                            WHERE awb.status IN ('PAIRED', 'COMPLETE')
+                               OR EXISTS (SELECT 1 FROM {parcel_table} AS parcel
+                                          WHERE parcel.id=awb.parcel_id OR parcel.awb_id=awb.id)
+                        """)
+                    if "ceisa_response" not in cols:
+                        raw.execute(f"ALTER TABLE {table} ADD COLUMN ceisa_response TEXT")
                 for table in ("label_print_bgd", "label_print_cas"):
                     columns = {row[1] for row in raw.execute(f"PRAGMA table_info({table})")}
                     if "pjt_code" not in columns:
@@ -259,6 +276,9 @@ class SqliteStore(IdentityStore):
                         for index in raw.execute(f'PRAGMA index_list("{table}")'):
                             if index[2] and [r[2] for r in raw.execute(f'PRAGMA index_info("{index[1]}")')] in (["awb_number"], ["hawb_number"]):
                                 raise RuntimeError(f"Could not remove number uniqueness from {table}")
+                    group_keys = ", ".join(key.replace("a.", "") for key in GROUP_KEYS)
+                    for table in ("awb_bgd", "awb_cas"):
+                        raw.execute(f"CREATE INDEX IF NOT EXISTS ix_{table}_table_group ON {table} ({group_keys})")
                     if raw.execute("PRAGMA foreign_key_check").fetchone():
                         raise RuntimeError("Foreign key violation after AWB migration")
                     raw.commit()
@@ -322,7 +342,7 @@ class SqliteStore(IdentityStore):
                 rows = self._connect().execute(
                     "SELECT i.id AS identity_id, i.crop_ref, i.crop_ref_side, i.awb_id, "
                     "a.id, a.awb_number, a.batch_id, a.status, a.parcel_id, a.created_at, "
-                    "a.hawb_number, a.part, a.total, a.label_photo_ref, a.timecreated "
+                    "a.hawb_number, a.part, a.total, a.label_photo_ref, a.timecreated, a.status_ceisa, a.ceisa_response "
                     "FROM parcel_identity i LEFT JOIN awb a ON a.id=i.awb_id "
                     "WHERE i.crop_ref=? OR i.crop_ref_side=?", (ref, ref)).fetchall()
                 if len(rows) != 1:
@@ -379,6 +399,23 @@ class SqliteStore(IdentityStore):
                     (current_warehouse(), pjt_code, pjt_code),
                 )]
         return await asyncio.to_thread(run)
+
+    async def clearance_types_by_hawb(self, hawbs: list[str]):
+        def lookup():
+            rows = []
+            with self._lock:
+                conn = self._connect()
+                for start in range(0, len(hawbs), 500):
+                    chunk = hawbs[start:start + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows.extend(conn.execute(
+                        f"""SELECT DISTINCT hawb, clearance_type FROM clearance_type
+                            WHERE warehouse=? AND hawb IN ({placeholders})""",
+                        (current_warehouse(), *chunk),
+                    ).fetchall())
+            return rows
+
+        return await asyncio.to_thread(lookup)
 
     async def delete_clearance_type(self, mawb: str, hawb: str) -> bool:
         return bool(await self.delete_clearance_types([(mawb, hawb)]))
@@ -721,24 +758,13 @@ class SqliteStore(IdentityStore):
         if row is None:
             return None
         conn.execute(
-            "UPDATE awb SET status='PAIRED', parcel_id=?, paired_at=? WHERE id=?",
+            """UPDATE awb SET status='PAIRED', parcel_id=?, paired_at=?,
+                      status_ceisa=CASE WHEN status_ceisa='waiting' THEN 'queued' ELSE status_ceisa END
+               WHERE id=?""",
             (parcel_id, self._now(), row["id"]),
         )
         conn.execute("UPDATE parcel_identity SET awb_id=? WHERE id=?", (row["id"], parcel_id))
-        arow = conn.execute("SELECT * FROM awb WHERE id=?", (row["id"],)).fetchone()
-        return AwbRecord(
-            id=arow["id"],
-            awb_number=arow["awb_number"],
-            batch_id=arow["batch_id"],
-            status=arow["status"],
-            parcel_id=arow["parcel_id"],
-            created_at=arow["created_at"],
-            hawb_number=arow["hawb_number"],
-            part=arow["part"],
-            total=arow["total"],
-            label_photo_ref=arow["label_photo_ref"],
-            timecreated=arow["timecreated"],
-        )
+        return _map_awb_row(conn.execute("SELECT * FROM awb WHERE id=?", (row["id"],)).fetchone())
 
     def _finalize_new_sync(self, **kw) -> tuple[IdentityRecord, AwbRecord | None]:
         with self._lock:
@@ -1010,6 +1036,46 @@ class SqliteStore(IdentityStore):
     async def list_awbs(self, status: str | None = None) -> list[AwbRecord]:
         return await asyncio.to_thread(self._list_awbs_sync, status)
 
+    async def awb_table_page(self, **options):
+        query, params = page_query(postgres=False, warehouse=current_warehouse(), **options)
+
+        def lookup():
+            with self._lock:
+                rows = self._connect().execute(query, params).fetchall()
+            return [_map_awb_row(row) for row in rows if row["id"] is not None], rows[0]["records"], rows[0]["row_count"]
+
+        return await asyncio.to_thread(lookup)
+
+    async def awb_table_suggestions(self, field: str, query: str):
+        params = (contains(query), current_warehouse()) if field == "clearance" else (contains(query),)
+
+        def lookup():
+            with self._lock:
+                rows = self._connect().execute(suggestion_query(field, postgres=False), params).fetchall()
+            return [row["value"] for row in rows]
+
+        return await asyncio.to_thread(lookup)
+
+    async def recent_awbs(self, limit: int, *, grouped: bool = False) -> list[AwbRecord]:
+        query = RECENT_AWB_GROUPS_SQL.format(table="awb", limit="?") if grouped else (
+            "SELECT * FROM awb ORDER BY id DESC LIMIT ?"
+        )
+
+        def lookup():
+            with self._lock:
+                rows = self._connect().execute(query, (limit,)).fetchall()
+            return [_map_awb_row(row) for row in rows]
+
+        return await asyncio.to_thread(lookup)
+
+    async def get_awb(self, awb_id: int) -> AwbRecord | None:
+        def lookup():
+            with self._lock:
+                row = self._connect().execute("SELECT * FROM awb WHERE id=?", (awb_id,)).fetchone()
+            return _map_awb_row(row) if row is not None else None
+
+        return await asyncio.to_thread(lookup)
+
     async def attach_label_photo(self, awb_id: int, ref: str) -> bool:
         def update():
             with self._lock:
@@ -1060,6 +1126,8 @@ def _map_awb_row(row) -> AwbRecord:
         awb_number=row["awb_number"],
         label_photo_ref=row["label_photo_ref"],
         timecreated=row["timecreated"],
+        status_ceisa=row["status_ceisa"],
+        ceisa_response=row["ceisa_response"],
         batch_id=row["batch_id"],
         status=row["status"],
         parcel_id=row["parcel_id"],

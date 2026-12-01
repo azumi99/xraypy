@@ -268,9 +268,20 @@ def test_bc_account_has_warehouse_scoped_label_access(client, warehouse):
         assert current_warehouse() == warehouse and ids == [1]
         return 1
 
+    async def awb_table_page(**options):
+        assert current_warehouse() == warehouse
+        return [], 0, 0
+
+    async def awb_table_suggestions(field, query):
+        assert current_warehouse() == warehouse
+        return ["H1"]
+
     client.app.state.store = SimpleNamespace(
         list_labels=list_labels, import_labels=import_labels, delete_labels=delete_labels,
+        awb_table_page=awb_table_page, awb_table_suggestions=awb_table_suggestions,
     )
+    assert client.get("/api/awb/table").json() == {"items": [], "record_count": 0, "row_count": 0}
+    assert client.get("/api/awb/table-suggestions?field=hawb").json() == ["H1"]
     for page in ("matrix", "labels", "labels/guide"):
         assert client.get(f"/{warehouse}/{page}", follow_redirects=False).status_code == 200
     assert client.get("/api/labels").json() == [{"hawb": "H1"}]
@@ -416,6 +427,33 @@ def test_global_admin_manages_users_and_invalidates_previous_sessions(client):
     assert operator.post("/api/auth/login", json={"email": email, "password": password}).status_code == 401
     assert operator.post("/api/auth/login", json={"email": email, "password": updated["password"]}).status_code == 403
     assert operator.post("/api/auth/web-login", json={"email": email, "password": updated["password"]}).json()["user"]["access"] == "bgd"
+    assert client.put(f"/api/users/{email}", json={**updated, "menu_access": ["/users"]}).status_code == 422
+    assert client.put(f"/api/users/{email}", json={**updated, "menu_access": ["/clearance-type"]}).json()["menu_access"] == ["/clearance-type"]
+    assert operator.get("/api/auth/session").json()["authenticated"] is False
+    login = {"email": email, "password": updated["password"]}
+    assert operator.post("/api/auth/web-login", json=login).json()["user"]["menu_access"] == ["/clearance-type"]
+    assert operator.get("/bgd/labels/guide", follow_redirects=False).headers["location"] == "/bgd/clearance-type"
+    assert operator.get("/bgd/clearance-type", follow_redirects=False).status_code == 200
+    assert operator.get("/api/labels/template").status_code == 403
+
+    assert client.put(f"/api/users/{email}", json={**updated, "menu_access": []}).json()["menu_access"] == []
+    assert operator.post("/api/auth/web-login", json=login).json()["user"]["menu_access"] == []
+    assert operator.get("/bgd/clearance-type", follow_redirects=False).headers["location"] == "/bgd/no-access"
+    assert operator.get("/bgd/no-access", follow_redirects=False).status_code == 200
+    assert operator.get("/api/clearance-types").status_code == 403
+
+    granted = {**updated, "menu_access": ["/labels", "/awb", "/matrix"]}
+    assert client.put(f"/api/users/{email}", json=granted).json()["menu_access"] == ["/awb", "/matrix", "/labels"]
+    assert operator.post("/api/auth/web-login", json=login).status_code == 200
+    assert operator.get("/bgd/awb", follow_redirects=False).status_code == 200
+    assert operator.post("/api/awb/matrix/export", json={"format": "xlsx", "rows": []}).status_code == 200
+    assert operator.delete("/api/awb/1?force=true").status_code == 403
+    assert operator.get("/api/clearance-types").status_code == 403
+    assert client.put(f"/api/users/{email}", json={**updated, "menu_access": ["/settings"]}).status_code == 422
+
+    assert "menu_access" not in client.put(f"/api/users/{email}", json={**updated, "menu_access": None}).json()
+    assert operator.post("/api/auth/web-login", json=login).status_code == 200
+    assert operator.get("/api/labels/template").status_code == 200
     assert client.put(f"/api/users/{email}", json={**updated, "active": False}).status_code == 200
     assert operator.get("/api/auth/session").json()["authenticated"] is False
     operator.close()
@@ -520,6 +558,35 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
             warehouse_context.reset(token)
         awbs = client.get("/api/awb?include_clearance=true").json()["items"]
         assert awbs[0]["clearance_types"] == ["A"]
+        token = warehouse_context.set("cas")
+        try:
+            asyncio.run(store.insert_awb("OTHER-MAWB", hawb_number="H2"))
+            latest = asyncio.run(store.insert_awb("DIFFERENT-MAWB", hawb_number="H1"))
+        finally:
+            warehouse_context.reset(token)
+        recent = "/api/awb/recent?limit=1"
+        assert [row["id"] for row in client.get(recent).json()["items"]] == [latest.id]
+        grouped_preview = client.get(f"{recent}&grouped=true").json()["items"]
+        assert [row["id"] for row in grouped_preview] == [latest.id, awbs[0]["id"]]
+        assert all(row["clearance_types"] == ["A"] for row in grouped_preview)
+        table = "/api/awb/table"
+        page_one = client.get(table, params={"limit": 1}).json()
+        page_two = client.get(table, params={"limit": 1, "page": 2}).json()
+        assert page_one["record_count"] == page_one["row_count"] == 3
+        assert page_one["items"][0]["id"] == latest.id
+        assert page_two["items"][0]["hawb_number"] == "H2"
+        grouped = client.get(table, params={"limit": 1, "grouped": True}).json()
+        assert (grouped["record_count"], grouped["row_count"]) == (3, 2)
+        assert [row["id"] for row in grouped["items"]] == [latest.id, awbs[0]["id"]]
+        filtered = client.get(table, params={"mawb": "different", "hawb": "1", "clearance": "a"}).json()
+        assert filtered["record_count"] == 2
+        assert client.get(table, params={"start": "2026-01-01T00:00:00Z", "grouped": True}).json()["items"] == []
+        assert client.get(table, params={"hawb": "%"}).json()["items"] == []
+        assert client.get("/api/awb/table-suggestions", params={"field": "hawb", "q": "h"}).json() == ["H1", "H2"]
+        login("bgd")
+        assert client.get(recent).json()["items"] == []
+        assert client.get(table).json()["record_count"] == 0
+        login("cas")
         key = {"mawb": "M1", "hawb": "H1"}
         assert client.post(f"{path}/delete", json=key).json() == {"deleted": 1}
         assert client.post(f"{path}/delete", json=key).status_code == 404

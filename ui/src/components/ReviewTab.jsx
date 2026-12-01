@@ -1,3 +1,4 @@
+import { StatusBadge } from "./Badge";
 import { useCallback, useEffect, useState } from "react";
 import api, { post } from "../api";
 
@@ -29,7 +30,7 @@ export default function ReviewTab({ refreshKey }) {
           {it.counterpart && <img src={`/crops/${it.counterpart.crop_ref}`} title={`kandidat lama (idx ${it.counterpart.idx})`} alt="" />}
           <div className="flex-1">
             <div>
-              <span className="st-review badge">REVIEW</span>{" "}
+              <StatusBadge status="REVIEW" />{" "}
               <span className="font-bold">seq/track {it.track_id}</span> · id {it.id}
               {it.sim_score != null && <> · sim {Number(it.sim_score).toFixed(3)}</>}
             </div>

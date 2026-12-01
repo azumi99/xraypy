@@ -1,3 +1,4 @@
+import { StatusBadge } from "./Badge";
 import { useEffect, useState } from "react";
 import api, { del } from "../api";
 import { useAwbDisplayStore } from "../store/awbDisplay";
@@ -186,7 +187,6 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
   if (error) return <div className="panel" role="alert">Detail AWB tidak dapat dimuat. <button onClick={load}>Coba lagi</button></div>;
   if (!data) return <div className="panel muted">memuat…</div>;
 
-  const statusColor = { PAIRED: "st-PAIRED", WAITING: "st-WAITING", CANCELLED: "st-CANCELLED" };
 
   return (
     <div className="awb-detail awb-detail-redesign">
@@ -223,7 +223,7 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
             <article className="awb-capture-card" key={item.id} aria-labelledby={`awb-capture-${item.id}`}>
               <header className="awb-detail-section-title awb-capture-heading">
                 <h4 id={`awb-capture-${item.id}`}>Part {item.part ?? "—"} / {item.total ?? "—"}</h4>
-                <span className={`awb-status ${statusColor[item.status] ?? ""}`}>{status}</span>
+                <StatusBadge status={status} />
               </header>
               <div className="awb-detail-grid awb-capture-grid">
                 <div className="awb-scans">
