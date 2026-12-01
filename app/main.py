@@ -194,7 +194,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and user.get("role") == "label_print":
                 if not path.startswith("/api/auth/") and not (
-                    (request.method in ("GET", "HEAD") and path in ("/api/labels", "/api/labels/template"))
+                    (request.method in ("GET", "HEAD") and path in ("/api/labels", "/api/labels/template", "/api/clearance-types"))
                     or (request.method == "POST" and path in ("/api/labels/import", "/api/labels/delete-many")
                         and request.state.label_pjt_code)
                 ):
@@ -386,7 +386,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user and user.get("role") == "admin" and full_path != f"{user['access']}/users":
             return RedirectResponse(f"/{user['access']}/users", headers={"Cache-Control": "no-store"})
         if user and user.get("role") == "label_print" and full_path not in (
-            f"{user['access']}/labels", f"{user['access']}/labels/guide",
+            f"{user['access']}/labels", f"{user['access']}/labels/guide", f"{user['access']}/clearance-type",
         ):
             return RedirectResponse(f"/{user['access']}/labels", headers={"Cache-Control": "no-store"})
         if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|awb(?:/[0-9]+)?|matrix|labels(?:/guide)?", page):

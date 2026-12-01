@@ -529,13 +529,25 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         second_key = {"mawb": "M2", "hawb": "H1"}
         assert client.post(f"{path}/delete-many", json={"items": [key, second_key, second_key]}).json() == {"deleted": 2}
         assert [row["mawb"] for row in client.get(path).json()] == ["M3"]
+        login("cas")
+        assert client.post(f"{path}/import", files=workbook([
+            ("M4", None, "H4", None, "A", "PJT-A"),
+            ("M5", None, "H5", None, "B", "PJT-B"),
+            ("M6", None, "H6", None, "C", None),
+        ], full_header)).status_code == 200
+        login("bgd")
+        assert client.post(f"{path}/import", files=workbook([
+            ("M7", None, "H7", None, "A", "PJT-A"),
+        ], full_header)).status_code == 200
         assert asyncio.run(client.app.state.auth_store.create_user(
             "clearance-pjt@example.com", "cas", "label_print", "test-clearance-password", "PJT-A",
         ))
         assert client.post("/api/auth/web-login", json={
             "email": "clearance-pjt@example.com", "password": "test-clearance-password",
         }).status_code == 200
-        assert client.get(path).status_code == 403
+        assert client.get("/cas/clearance-type", follow_redirects=False).status_code == 200
+        assert [row["mawb"] for row in client.get(path).json()] == ["M4"]
+        assert client.post(f"{path}/delete-many", json={"items": [{"mawb": "M4", "hawb": "H4"}]}).status_code == 403
         assert client.post(f"{path}/import", files=workbook([("M1", "H1", "D")])).status_code == 403
     finally:
         asyncio.run(store.close())

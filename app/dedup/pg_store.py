@@ -116,10 +116,10 @@ class PgVectorStore(IdentityStore):
             warehouse, config, overwrite,
         )
 
-    async def list_clearance_types(self):
+    async def list_clearance_types(self, pjt_code: str | None = None):
         return [dict(row) for row in await self._run(
-            "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM cv.clearance_type WHERE warehouse=$1 ORDER BY hawb, mawb",
-            current_warehouse(),
+            "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM cv.clearance_type WHERE warehouse=$1 AND ($2::text IS NULL OR pjt_code=$2) ORDER BY hawb, mawb",
+            current_warehouse(), pjt_code,
         )]
 
     async def delete_clearance_type(self, mawb: str, hawb: str) -> bool:

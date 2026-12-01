@@ -203,7 +203,8 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
   const requestedPath = warehousePath(currentPath, user.access);
   const labelsPath = warehousePath("/labels", user.access);
   const guidePath = `${labelsPath}/guide`;
-  const canonicalPath = admin ? warehousePath("/users", user.access) : printOnly ? (requestedPath === guidePath ? guidePath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPath.slice(user.access.length + 1))
+  const clearancePath = warehousePath("/clearance-type", user.access);
+  const canonicalPath = admin ? warehousePath("/users", user.access) : printOnly ? ([guidePath, clearancePath].includes(requestedPath) ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPath.slice(user.access.length + 1))
     ? warehousePath("/dashboard", user.access)
     : requestedPath === warehousePath("/users", user.access) ? warehousePath("/dashboard", user.access) : requestedPath;
   const path = canonicalPath.slice(user.access.length + 1);
@@ -266,7 +267,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
         </div>
         <div id="operator-menu" className={`${menuOpen ? "flex" : "hidden"} flex-col gap-4 md:flex md:flex-1 md:gap-6`}>
         <nav aria-label="Navigasi utama" className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
-          {TABS.filter((tab) => admin ? tab.path === "/users" : tab.path !== "/users" && (printOnly ? tab.path === "/labels" : !readOnly || ["/dashboard", "/awb", "/matrix", "/labels"].includes(tab.path))).map((t) => (
+          {TABS.filter((tab) => admin ? tab.path === "/users" : tab.path !== "/users" && (printOnly ? ["/labels", "/clearance-type"].includes(tab.path) : !readOnly || ["/dashboard", "/awb", "/matrix", "/labels"].includes(tab.path))).map((t) => (
             <button
               key={t.path}
               className={`side-nav-item !w-full min-h-11 ${activePath === t.path ? "active" : ""}`}
@@ -335,7 +336,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
           {activePath === "/labels" && (showingPrintGuide
             ? <PrintLabelGuide labelsPath={labelsPath} />
             : <LabelsTab printOnly={printOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
-          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} />}
+          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} readOnly={printOnly} />}
           {admin && activePath === "/users" && <UsersTab />}
           {activePath === "/settings" && <SettingsTab warehouse={user.access} />}
           {awbDetailId && (

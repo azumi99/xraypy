@@ -14,6 +14,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 from pydantic import BaseModel
 
 from .labels import parse_workbook
+from .security import identity
 
 router = APIRouter(prefix="/clearance-types", tags=["clearance-types"])
 COLUMNS = ("mawb", "tglawb", "hawb", "nomor_aju", "clearance_type", "Kode PJT")
@@ -55,7 +56,11 @@ def _parse_rows(values):
 
 @router.get("")
 async def list_clearance_types(request: Request):
-    return await request.app.state.store.list_clearance_types()
+    store = request.app.state.store
+    if (identity(request) or {}).get("role") == "label_print":
+        code = request.state.label_pjt_code
+        return await store.list_clearance_types(code) if code else []
+    return await store.list_clearance_types()
 
 
 class ClearanceKey(BaseModel):

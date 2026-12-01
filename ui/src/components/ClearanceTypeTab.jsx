@@ -20,7 +20,7 @@ const pageSize = 20;
 const displayValue = (row, key) => key === "tglawb" ? formatTableDate(row[key]) : row[key];
 const rowKey = (row) => JSON.stringify([row.mawb, row.hawb]);
 
-export default function ClearanceTypeTab() {
+export default function ClearanceTypeTab({ readOnly = false }) {
   const fileInput = useRef(null);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -151,9 +151,9 @@ export default function ClearanceTypeTab() {
 
   function dataRow(row) {
     return <tr key={rowKey(row)}>
-      <td>{selectionBox([row], `Pilih HAWB ${row.hawb}, MAWB ${row.mawb}`)}</td>
+      {!readOnly ? <td>{selectionBox([row], `Pilih HAWB ${row.hawb}, MAWB ${row.mawb}`)}</td> : grouped && <td />}
       {columns.map(([key]) => <td key={key}>{displayValue(row, key) ?? "—"}</td>)}
-      <td>{deleteButton([row], `Delete HAWB ${row.hawb} dan MAWB ${row.mawb}`)}</td>
+      {!readOnly && <td>{deleteButton([row], `Delete HAWB ${row.hawb} dan MAWB ${row.mawb}`)}</td>}
     </tr>;
   }
 
@@ -162,7 +162,7 @@ export default function ClearanceTypeTab() {
     <section className="panel">
       <div className="awb-section-heading">
         <div><h3>Clearance Type</h3><p>{rows.length} data</p></div>
-        <div className="flex flex-wrap items-center gap-3">
+        {!readOnly && <div className="flex flex-wrap items-center gap-3">
           <input ref={fileInput} type="file" accept=".xlsx,.xls" className="hidden" onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
@@ -172,7 +172,7 @@ export default function ClearanceTypeTab() {
           <button type="button" className="btn-clay" disabled={busy} onClick={() => fileInput.current?.click()}>
             {busy ? "Mengimpor…" : "Import Excel"}
           </button>
-        </div>
+        </div>}
       </div>
     </section>
     <section className="panel">
@@ -195,18 +195,19 @@ export default function ClearanceTypeTab() {
       </TableFilterForm>
     </section>
     <section className="panel min-w-0">
-      <div className="flex justify-end mb-3">
+      {!readOnly && <div className="flex justify-end mb-3">
         <button type="button" className="awb-delete" disabled={busy || !selected.size}
           onClick={() => remove(rows.filter((row) => selected.has(rowKey(row))))}>
           Delete Selected{selected.size > 0 && ` (${selected.size})`}
         </button>
-      </div>
+      </div>}
       <div className="awb-table-scroll" role="region" aria-label="Daftar Clearance Type" tabIndex={0}>
         <table className="awb-data-table w-full">
           <thead><tr>
-            <th scope="col">{selectionBox(filteredRows, "Pilih semua data hasil filter")}</th>
+            {!readOnly ? <th scope="col">{selectionBox(filteredRows, "Pilih semua data hasil filter")}</th>
+              : grouped && <th scope="col" aria-label="Rincian grup" />}
             {columns.map(([key, label]) => <th scope="col" key={key}>{label}</th>)}
-            <th scope="col">Aksi</th>
+            {!readOnly && <th scope="col">Aksi</th>}
           </tr></thead>
           <tbody>
             {visibleEntries.flatMap((items) => {
@@ -230,14 +231,14 @@ export default function ClearanceTypeTab() {
                       ) : items.every((row) => row[key] === first[key]) ? displayValue(first, key) ?? "—" : "Beragam"}
                     </td>
                   ))}
-                  <td onClick={(event) => event.stopPropagation()}>
+                  {!readOnly && <td onClick={(event) => event.stopPropagation()}>
                     {deleteButton(items, `Delete ${items.length} data HAWB ${hawb}`)}
-                  </td>
+                  </td>}
                 </tr>,
                 ...(isExpanded ? items.map(dataRow) : []),
               ];
             })}
-            {!visibleEntries.length && <tr><td colSpan={columns.length + 2}>{loading ? "Memuat data…" : "Tidak ada data."}</td></tr>}
+            {!visibleEntries.length && <tr><td colSpan={columns.length + (readOnly ? Number(grouped) : 2)}>{loading ? "Memuat data…" : "Tidak ada data."}</td></tr>}
           </tbody>
         </table>
       </div>

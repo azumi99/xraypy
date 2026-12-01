@@ -371,12 +371,12 @@ class SqliteStore(IdentityStore):
 
         await asyncio.to_thread(run)
 
-    async def list_clearance_types(self):
+    async def list_clearance_types(self, pjt_code: str | None = None):
         def run():
             with self._lock:
                 return [dict(row) for row in self._connect().execute(
-                    "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM clearance_type WHERE warehouse=? ORDER BY hawb, mawb",
-                    (current_warehouse(),),
+                    "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM clearance_type WHERE warehouse=? AND (? IS NULL OR pjt_code=?) ORDER BY hawb, mawb",
+                    (current_warehouse(), pjt_code, pjt_code),
                 )]
         return await asyncio.to_thread(run)
 
