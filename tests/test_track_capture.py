@@ -203,8 +203,8 @@ def test_independent_side_pairing_and_color_crops(tmp_path, monkeypatch):
         assert len(calls) == 2
         rendered = "".join(labels)
         for i in (1, 2):
-            for view in ("TOP", "SIDE"):
-                assert f"M{i} | H{i} | {i} | 2 | {view}" in rendered
+            for view_code in ("T", "S"):
+                assert f"H{i}_{view_code}_{i}" in rendered
 
     asyncio.run(run())
 
@@ -244,7 +244,7 @@ def test_capture_long_fields_and_tiny_image(tmp_path, monkeypatch):
     saved = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     assert sum(np.all(saved == image[0, 0], axis=2).flat) == 1
     rendered = "".join(text for text, _ in calls)
-    assert rendered == "M" * 130 + " | " + "H" * 140 + " | 123 | - | SIDE"
+    assert rendered == "h" * 140 + "_S_123"
 
 
 def test_timestamp_pairing_rejects_ambiguous_and_stale(tmp_path):
@@ -314,7 +314,7 @@ def test_saved_watermark_overlay_preserves_original_and_existing_file(tmp_path, 
     saved = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     assert np.array_equal(original, copy)
     assert np.array_equal(saved[:60, :320], copy)
-    assert "".join(call[0] for call in calls) == f"- | - | - | - | {view.upper()}"
+    assert "".join(call[0] for call in calls) == ("-_T_-" if view == "top" else "-_S_-")
     before = path.read_bytes()
     with pytest.raises(FileExistsError):
         _save_capture(path, np.zeros_like(original), view)
@@ -351,8 +351,8 @@ def test_capture_modes_save_both_views_without_watermarking_dedup(tmp_path, monk
             parcel = SimpleNamespace(seq=1, patch_bgr=frame.copy(), x1=0, x2=100)
             await pipeline._handle_new_parcel(parcel, frame.shape, frame)
         rendered = "".join(labels)
-        assert "123 | H42 | 2 | 5 | TOP" in rendered
-        assert "123 | H42 | 2 | 5 | SIDE" in rendered
+        assert "h42_T_2" in rendered
+        assert "h42_S_2" in rendered
         for view, source in (("top", dedup.process_parcel.await_args.kwargs["crop_bgra"]),
                              ("side", dedup.worker.embed.await_args.args[0])):
             saved = cv2.imread(str(tmp_path / f"batch/seq_1_{view}.png"), cv2.IMREAD_UNCHANGED)

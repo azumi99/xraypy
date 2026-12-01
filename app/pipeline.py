@@ -126,7 +126,8 @@ def _save_capture(path: Path, bgra: np.ndarray, view: str, awb=None, *, captured
 
     if view not in ("top", "side"):
         raise ValueError(f"invalid capture view: {view}")
-    footer = f"{field('awb_number')} | {field('hawb_number')} | {field('part')} | {field('total')} | {view}".upper()
+    view_code = "T" if view == "top" else "S"
+    footer = f"{field('hawb_number')}_{view_code}_{field('part')}"
     height, width = bgra.shape[:2]
     font = ImageFont.truetype(str(Path(__file__).with_name("assets") / "poppins" / "Poppins-Bold.ttf"), 7)
     padding = min(3, max(0, (width - 1) // 2))

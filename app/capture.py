@@ -76,6 +76,7 @@ class Cv2FrameSource(FrameSource):
 
     def _run(self) -> None:
         assert self._cap is not None
+        last_size = None
         while not self._stop.is_set():
             ok, frame = self._cap.read()
             if not ok:
@@ -84,6 +85,14 @@ class Cv2FrameSource(FrameSource):
                     continue
                 time.sleep(0.05)
                 continue
+            if self._cfg.source_kind == "device":
+                height, width = frame.shape[:2]
+                size = (width, height)
+                if size != last_size:
+                    requested = (self._cfg.width, self._cfg.height)
+                    log = logger.info if size == requested else logger.warning
+                    log("HDMI capture %s: actual=%dx%d requested=%dx%d", self._cfg.source, *size, *requested)
+                    last_size = size
             with self._lock:
                 self._frame = frame
 

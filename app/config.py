@@ -67,8 +67,8 @@ class CaptureConfig(BaseModel):
     # device index for HDMI capture card (e.g. "0" for cv2.VideoCapture(0)),
     # or a video file path when source_kind=file.
     source: str = "0"
-    width: int = 1280
-    height: int = 720
+    width: int = 1920
+    height: int = 1080
     fps: int = 30
     # per-POV source: "screen" (share dari browser) | "camera:<index>" | "synthetic"
     # (lapangan: tampak atas & samping masing-masing dari 1 kamera HDMI capture)

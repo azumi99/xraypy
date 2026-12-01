@@ -19,7 +19,6 @@ import time
 import cv2
 
 from .capture import Cv2FrameSource, ScreenShareSource, SyntheticFrameSource
-from .config import CaptureConfig
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +81,7 @@ class SourceManager:
 
     def _ensure_camera(self, view: str, index: str) -> Cv2FrameSource:
         if view not in self._cams:
-            cfg = CaptureConfig(source_kind="device", source=index)
+            cfg = self._settings.capture.model_copy(update={"source_kind": "device", "source": index})
             src = Cv2FrameSource(cfg)
             src.start()  # selalu start: preview tanpa perlu session
             self._cams[view] = src
