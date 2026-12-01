@@ -204,10 +204,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 read_only = request.method in ("GET", "HEAD") and (
                     path.startswith("/crops/")
                     or path in {"/api/awb", "/api/session/state", "/api/session/batches",
-                                "/api/sync/status", "/api/sync/photo"}
+                                "/api/sync/status", "/api/sync/photo", "/api/labels"}
                     or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest|/xray-preview/(?:top|side))?", path)
                 )
-                if not auth_path and not read_only:
+                matrix_export = request.method == "POST" and path == "/api/awb/matrix/export"
+                if not auth_path and not read_only and not matrix_export:
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and (path == "/crops" or path.startswith("/crops/")):
                 crop = Path(path.removeprefix("/crops/")).parts
@@ -386,7 +387,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             f"{user['access']}/labels", f"{user['access']}/labels/guide",
         ):
             return RedirectResponse(f"/{user['access']}/labels", headers={"Cache-Control": "no-store"})
-        if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|awb(?:/[0-9]+)?", page):
+        if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|awb(?:/[0-9]+)?|matrix|labels(?:/guide)?", page):
             return RedirectResponse(f"/{user['access']}/dashboard", headers={"Cache-Control": "no-store"})
         return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
 

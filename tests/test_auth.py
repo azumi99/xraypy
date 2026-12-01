@@ -249,6 +249,19 @@ def test_bc_account_has_warehouse_scoped_read_only_access(client, warehouse):
     assert client.delete("/api/awb/1?force=true").status_code == 403
     assert client.post("/api/session/start").status_code == 403
     assert client.get("/api/settings/tunnels").status_code == 403
+    from app.warehouse import current_warehouse
+
+    async def list_labels():
+        assert current_warehouse() == warehouse
+        return [{"hawb": "H1"}]
+
+    client.app.state.store = SimpleNamespace(list_labels=list_labels)
+    for page in ("matrix", "labels", "labels/guide"):
+        assert client.get(f"/{warehouse}/{page}", follow_redirects=False).status_code == 200
+    assert client.get("/api/labels").json() == [{"hawb": "H1"}]
+    assert client.post("/api/awb/matrix/export", json={"format": "xlsx", "rows": []}).status_code == 200
+    assert client.post("/api/labels/import").status_code == 403
+    assert client.post("/api/labels/delete-many", json={"ids": [1]}).status_code == 403
     assert client.get("/live", follow_redirects=False).headers["location"] == f"/{warehouse}/dashboard"
     opposite_crop = "/crops/other.png" if warehouse == "cas" else "/crops/cas/other.png"
     assert client.get(opposite_crop).status_code == 403
