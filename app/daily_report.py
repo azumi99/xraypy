@@ -54,6 +54,12 @@ def manifest_groups(rows):
     return groups
 
 
+def capture_timestamp(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    return (value if value.tzinfo else value.replace(tzinfo=UTC)).astimezone(WIB)
+
+
 def summarize(groups, captures, assignments):
     by_pair = defaultdict(list)
     for capture in captures:
@@ -93,9 +99,7 @@ def summarize(groups, captures, assignments):
                 timestamp = item["created_at"]
                 if not timestamp:
                     continue
-                if isinstance(timestamp, str):
-                    timestamp = datetime.fromisoformat(timestamp)
-                timestamp = (timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC)).astimezone(WIB)
+                timestamp = capture_timestamp(timestamp)
                 first = timestamp if first is None else min(first, timestamp)
                 last = timestamp if last is None else max(last, timestamp)
         rows.append({
@@ -110,9 +114,31 @@ def summarize(groups, captures, assignments):
     return rows
 
 
-async def _report(request, capture_date: date):
-    start = datetime.combine(capture_date, datetime.min.time(), WIB)
-    captures = await request.app.state.store.daily_xray_captures(start, start + timedelta(days=1))
+def summarize_by_day(source, captures, assignments):
+    groups = manifest_groups(source)
+    days = defaultdict(list)
+    for capture in captures:
+        days[capture_timestamp(capture["created_at"]).date()].append(capture)
+    rows = []
+    for day, day_captures in sorted(days.items()):
+        flight_keys = {assignments.get(manifest_pair(capture)) for capture in day_captures}
+        day_groups = defaultdict(dict, {key: groups[key] for key in flight_keys if key in groups})
+        rows.extend({"capture_date": day, **row} for row in summarize(day_groups, day_captures, assignments))
+    return rows
+
+
+def capture_period(capture_date, capture_from, capture_to):
+    if capture_from is None and capture_to is None:
+        capture_from = capture_to = capture_date
+    if capture_from is None or capture_to is None or capture_from > capture_to or capture_to == date.max:
+        raise HTTPException(422, "Isi rentang tanggal capture yang valid. Tanggal sampai harus sama atau setelah tanggal dari.")
+    return capture_from, capture_to
+
+
+async def _report(request, capture_from: date, capture_to: date):
+    start = datetime.combine(capture_from, datetime.min.time(), WIB)
+    end = datetime.combine(capture_to + timedelta(days=1), datetime.min.time(), WIB)
+    captures = await request.app.state.store.daily_xray_captures(start, end)
     pairs = sorted({manifest_pair(row) for row in captures})
     if not pairs:
         return {"items": [], "warning": None}
@@ -124,11 +150,11 @@ async def _report(request, capture_date: date):
         logger.warning("daily report manifest unavailable for %s", warehouse, exc_info=True)
         warning = "Manifest sedang tidak dapat diakses. Rekap hanya menampilkan hasil capture X-ray."
         assignments, source = {}, []
-    rows = await asyncio.to_thread(summarize, manifest_groups(source), captures, assignments)
+    rows = await asyncio.to_thread(summarize_by_day, source, captures, assignments)
     return {"items": rows, "warning": warning}
 
 
-def make_excel(rows, capture_date=None, warning=None):
+def make_excel(rows, capture_from=None, warning=None, *, capture_to=None):
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Rekapitulasi Harian"
@@ -139,9 +165,11 @@ def make_excel(rows, capture_date=None, warning=None):
         cell = sheet.cell(index, 1, title)
         cell.font = Font(bold=True, size=14 if index == 1 else 11)
         cell.alignment = Alignment(horizontal="center")
-    if capture_date is not None:
+    if capture_from is not None:
         sheet.merge_cells("A3:O3")
-        caption = f"Tanggal capture X-ray (WIB) {capture_date:%d-%m-%Y}"
+        caption = f"Tanggal capture X-ray (WIB) {capture_from:%d-%m-%Y}"
+        if capture_to is not None and capture_to != capture_from:
+            caption += f" sampai {capture_to:%d-%m-%Y}"
         sheet["A3"] = f"{caption} · {warning}" if warning else caption
         sheet["A3"].alignment = Alignment(horizontal="center")
     for column, width, title in [(1, 7, "NO"), *(
@@ -180,15 +208,24 @@ def make_excel(rows, capture_date=None, warning=None):
 
 
 @router.get("")
-async def daily_report(capture_date: date, request: Request):
-    return await _report(request, capture_date)
+async def daily_report(
+    request: Request, capture_date: date | None = None,
+    capture_from: date | None = None, capture_to: date | None = None,
+):
+    start, end = capture_period(capture_date, capture_from, capture_to)
+    return await _report(request, start, end)
 
 
 @router.get("/export")
-async def export_daily_report(capture_date: date, request: Request):
-    report = await _report(request, capture_date)
-    payload = await asyncio.to_thread(make_excel, report["items"], capture_date, report["warning"])
+async def export_daily_report(
+    request: Request, capture_date: date | None = None,
+    capture_from: date | None = None, capture_to: date | None = None,
+):
+    start, end = capture_period(capture_date, capture_from, capture_to)
+    report = await _report(request, start, end)
+    payload = await asyncio.to_thread(make_excel, report["items"], start, report["warning"], capture_to=end)
+    period = str(start) if start == end else f"{start}_sampai_{end}"
     return Response(
         payload, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="rekap-harian-xray-{capture_date}.xlsx"', "Cache-Control": "no-store"},
+        headers={"Content-Disposition": f'attachment; filename="rekap-harian-xray-{period}.xlsx"', "Cache-Control": "no-store"},
     )

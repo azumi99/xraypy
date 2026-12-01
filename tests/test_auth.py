@@ -644,9 +644,13 @@ def test_daily_report_and_export_use_authenticated_warehouse(client, monkeypatch
 
         assert current_warehouse() == "cas"
         assert start.astimezone(timezone.utc).isoformat() == "2026-11-30T17:00:00+00:00"
-        assert end.astimezone(timezone.utc).isoformat() == "2026-12-01T17:00:00+00:00"
-        return [{"mawb": "M1", "hawb": "H1", "part": 1, "parcel_id": 1,
-                 "status_ceisa": "queued", "created_at": datetime(2026, 11, 30, 17, tzinfo=timezone.utc)}]
+        first = {"mawb": "M1", "hawb": "H1", "part": 1, "parcel_id": 1,
+                 "status_ceisa": "queued", "created_at": datetime(2026, 11, 30, 17, tzinfo=timezone.utc)}
+        boundary = datetime(2026, 12, 1, 17, tzinfo=timezone.utc)
+        if end == boundary:
+            return [first]
+        assert end.astimezone(timezone.utc).isoformat() == "2026-12-02T17:00:00+00:00"
+        return [first, {**first, "part": 2, "parcel_id": 2, "created_at": boundary}]
 
     monkeypatch.setattr(module, "fetch_captured_flight_manifest", manifest)
     client.app.state.store = SimpleNamespace(daily_xray_captures=captures)
@@ -664,3 +668,17 @@ def test_daily_report_and_export_use_authenticated_warehouse(client, monkeypatch
         workbook = load_workbook(content, read_only=True)
         assert workbook.active["J6"].value == 5
         workbook.close()
+
+    period = {"capture_from": "2026-12-01", "capture_to": "2026-12-02"}
+    response = client.get("/api/daily-report", params=period)
+    assert response.status_code == 200
+    rows = response.json()["items"]
+    assert [row["capture_date"] for row in rows] == ["2026-12-01", "2026-12-02"]
+    assert [row["pieces_scan"] for row in rows] == [1, 1]
+    export = client.get("/api/daily-report/export", params=period)
+    assert export.status_code == 200
+    workbook = load_workbook(BytesIO(export.content), read_only=True)
+    assert "01-12-2026 sampai 02-12-2026" in workbook.active["A3"].value
+    assert workbook.active["L7"].value.date().isoformat() == "2026-12-02"
+    workbook.close()
+    assert client.get("/api/daily-report", params={"capture_from": "2026-12-02", "capture_to": "2026-12-01"}).status_code == 422
