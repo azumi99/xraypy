@@ -310,8 +310,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict", secure=request.url.scheme == "https")
         return response
 
+    from .daily_report import router as daily_report_router
     from .users import router as users_router
     app.include_router(users_router, prefix="/api")
+    app.include_router(daily_report_router, prefix="/api")
     app.include_router(awb_router, prefix="/api")
     from .settings_router import router as settings_router
     app.include_router(settings_router, prefix="/api")
@@ -380,13 +382,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa_fallback(full_path: str, request: Request):
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
         if full_path and "." in full_path.split("/")[-1]:
             root = UI_DIST.resolve()
             candidate = (root / full_path).resolve()
             if candidate.is_relative_to(root) and candidate.is_file():
                 return FileResponse(candidate)
-            from fastapi import HTTPException
-
             raise HTTPException(status_code=404)
         page = re.sub(r"^(?:bgd|cas)/", "", full_path)
         user = identity(request)

@@ -40,6 +40,13 @@ export const TableIcon = () => (
   </svg>
 );
 
+export const DailyReportIcon = () => (
+  <svg {...base} aria-hidden="true">
+    <rect x="3" y="5" width="18" height="16" rx="2" />
+    <path d="M7 3v4m10-4v4M3 10h18M8 14h8m-8 3h5" />
+  </svg>
+);
+
 export const ClearanceIcon = () => (
   <svg {...base} aria-hidden="true">
     <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7" />

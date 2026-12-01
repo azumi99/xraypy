@@ -58,7 +58,7 @@ export default function SuggestionFilter({ label, value, options, onChange, onFo
   }, [active, expanded]);
 
   return <div className="relative min-w-0">
-    <label className="text-xs font-bold">{label}
+    <label className="block text-xs font-bold">{label}
       <input className="field mt-1" value={value} autoComplete="off"
         role="combobox" aria-autocomplete="list" aria-expanded={expanded}
         aria-controls={expanded ? listId : undefined}

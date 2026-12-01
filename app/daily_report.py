@@ -1,0 +1,194 @@
+"""Reconcile a day of X-ray captures with their flight manifests."""
+
+import asyncio
+import logging
+from collections import defaultdict
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from .awb.manifest import fetch_captured_flight_manifest, manifest_flight, manifest_pair
+from .security import require_operator
+from .warehouse import current_warehouse
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/daily-report", tags=["daily-report"], dependencies=[Depends(require_operator)])
+WIB = ZoneInfo("Asia/Jakarta")
+COLUMNS = (
+    ("date", "TANGGAL PENERBANGAN", 24),
+    ("flight", "FLIGHT NO.", 16),
+    ("bc11", "NO BC 11", 16),
+    ("awb_total", "JUMLAH AWB (TOTAL)", 22),
+    ("awb_scan", "JUMLAH AWB (SCAN)", 22),
+    ("pieces_total", "JUMLAH KOLI (TOTAL)", 22),
+    ("pieces_scan", "JUMLAH KOLI (SCAN)", 22),
+    ("awb_unscanned", "JUMLAH AWB (TIDAK SCAN)", 26),
+    ("pieces_unscanned", "JUMLAH KOLI (TIDAK SCAN)", 26),
+    ("ceisa_matched", "JUMLAH CEISA MATCHED", 24),
+    ("started", "WAKTU MULAI", 23),
+    ("ended", "WAKTU AKHIR", 23),
+    ("duration", "DURASI", 15),
+    ("notes", "KETERANGAN TIDAK XRAY", 32),
+)
+
+
+def manifest_groups(rows):
+    groups = defaultdict(dict)
+    for row in rows:
+        pair = manifest_pair(row)
+        if not all(pair):
+            continue
+        key = manifest_flight(row)
+        try:
+            quantity = Decimal(str(row["quantity"]))
+            expected = int(quantity) if quantity.is_finite() and quantity >= 0 and quantity == quantity.to_integral_value() else None
+        except InvalidOperation:
+            expected = None
+        groups[key].setdefault(pair, expected)
+    return groups
+
+
+def summarize(groups, captures, assignments):
+    by_pair = defaultdict(list)
+    for capture in captures:
+        pair = manifest_pair(capture)
+        key = assignments.get(pair)
+        if key is None or pair not in groups.get(key, {}):
+            key = ("", "", "")
+            groups[key].setdefault(pair, None)
+        by_pair[key, pair].append(capture)
+
+    rows = []
+    for key, manifest in sorted(groups.items()):
+        raw_date, flight, bc11 = key
+        try:
+            flight_date = date.fromisoformat(raw_date)
+        except ValueError:
+            flight_date = None
+        known_manifest = bool(raw_date)
+        awb_scan = pieces_scan = pieces_total = pieces_unscanned = matched = 0
+        complete_quantities = True
+        first = last = None
+        for pair, expected in manifest.items():
+            scanned = by_pair[key, pair]
+            awb_scan += bool(scanned)
+            matched += any((item["status_ceisa"] or "").strip().lower() == "matched" for item in scanned)
+            scanned_parts = {
+                ("part", item["part"]) if item["part"] is not None else ("parcel", item["parcel_id"])
+                for item in scanned
+            }
+            pieces_scan += len(scanned_parts)
+            if expected is None:
+                complete_quantities = False
+            else:
+                pieces_total += expected
+                pieces_unscanned += max(0, expected - len(scanned_parts))
+            for item in scanned:
+                timestamp = item["created_at"]
+                if not timestamp:
+                    continue
+                if isinstance(timestamp, str):
+                    timestamp = datetime.fromisoformat(timestamp)
+                timestamp = (timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC)).astimezone(WIB)
+                first = timestamp if first is None else min(first, timestamp)
+                last = timestamp if last is None else max(last, timestamp)
+        rows.append({
+            "date": flight_date, "flight": flight or ("Manifest belum tersedia" if not known_manifest else ""), "bc11": bc11,
+            "awb_total": len(manifest) if known_manifest else None, "awb_scan": awb_scan,
+            "awb_unscanned": len(manifest) - awb_scan if known_manifest else None,
+            "pieces_total": pieces_total if complete_quantities else None,
+            "pieces_unscanned": pieces_unscanned if complete_quantities else None,
+            "pieces_scan": pieces_scan, "ceisa_matched": matched, "started": first, "ended": last,
+            "duration": int((last - first).total_seconds()) if first is not None else None, "notes": "",
+        })
+    return rows
+
+
+async def _report(request, capture_date: date):
+    start = datetime.combine(capture_date, datetime.min.time(), WIB)
+    captures = await request.app.state.store.daily_xray_captures(start, start + timedelta(days=1))
+    pairs = sorted({manifest_pair(row) for row in captures})
+    if not pairs:
+        return {"items": [], "warning": None}
+    warehouse = current_warehouse()
+    warning = None
+    try:
+        assignments, source = await fetch_captured_flight_manifest(warehouse, pairs)
+    except Exception:
+        logger.warning("daily report manifest unavailable for %s", warehouse, exc_info=True)
+        warning = "Manifest sedang tidak dapat diakses. Rekap hanya menampilkan hasil capture X-ray."
+        assignments, source = {}, []
+    rows = await asyncio.to_thread(summarize, manifest_groups(source), captures, assignments)
+    return {"items": rows, "warning": warning}
+
+
+def make_excel(rows, capture_date=None, warning=None):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Rekapitulasi Harian"
+    for index, title in enumerate((
+        "REKAPITULASI LAPORAN HARIAN HASIL PEMINDAIAN BARANG IMPOR", "PADA TPS",
+    ), start=1):
+        sheet.merge_cells(start_row=index, start_column=1, end_row=index, end_column=15)
+        cell = sheet.cell(index, 1, title)
+        cell.font = Font(bold=True, size=14 if index == 1 else 11)
+        cell.alignment = Alignment(horizontal="center")
+    if capture_date is not None:
+        sheet.merge_cells("A3:O3")
+        caption = f"Tanggal capture X-ray (WIB) {capture_date:%d-%m-%Y}"
+        sheet["A3"] = f"{caption} · {warning}" if warning else caption
+        sheet["A3"].alignment = Alignment(horizontal="center")
+    for column, width, title in [(1, 7, "NO"), *(
+        (column, width, title) for column, (_, title, width) in enumerate(COLUMNS, start=2)
+    )]:
+        sheet.merge_cells(start_row=4, start_column=column, end_row=5, end_column=column)
+        cell = sheet.cell(4, column, title)
+        cell.fill = PatternFill("solid", fgColor="10394C")
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        sheet.column_dimensions[get_column_letter(column)].width = width
+    sheet.freeze_panes = "A6"
+    sheet.sheet_view.showGridLines = False
+    for number, row in enumerate(rows, start=1):
+        sheet.cell(number + 5, 1, number)
+        for column, (key, _, _) in enumerate(COLUMNS, start=2):
+            value = row[key]
+            if isinstance(value, datetime):
+                value = value.replace(tzinfo=None)
+            if key == "duration" and value is not None:
+                value = timedelta(seconds=value)
+            cell = sheet.cell(number + 5, column, value)
+            if isinstance(value, str):
+                cell.data_type = "s"
+            if key == "date":
+                cell.number_format = "dd-mm-yyyy"
+            elif key in ("started", "ended"):
+                cell.number_format = "dd-mm-yyyy hh:mm"
+            elif key == "duration":
+                cell.number_format = "[h]:mm:ss"
+            if number % 2:
+                cell.fill = PatternFill("solid", fgColor="EDF5F8")
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+@router.get("")
+async def daily_report(capture_date: date, request: Request):
+    return await _report(request, capture_date)
+
+
+@router.get("/export")
+async def export_daily_report(capture_date: date, request: Request):
+    report = await _report(request, capture_date)
+    payload = await asyncio.to_thread(make_excel, report["items"], capture_date, report["warning"])
+    return Response(
+        payload, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="rekap-harian-xray-{capture_date}.xlsx"', "Cache-Control": "no-store"},
+    )

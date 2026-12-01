@@ -618,3 +618,49 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         assert client.post(f"{path}/import", files=workbook([("M1", "H1", "D")])).status_code == 403
     finally:
         asyncio.run(store.close())
+
+
+def test_daily_report_and_export_use_authenticated_warehouse(client, monkeypatch):
+    import importlib
+    from datetime import datetime, timezone
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    module = importlib.import_module("app.daily_report")
+    report_path = "/api/daily-report?capture_date=2026-12-01"
+    assert client.get(report_path).status_code == 401
+
+    async def manifest(warehouse, pairs):
+        assert warehouse == "cas" and pairs == [("M1", "H1")]
+        flight = ("2026-11-30", "FL1", "001")
+        return {("M1", "H1"): flight}, [
+            {"mawb": "M1", "hawb": hawb, "quantity": 3, "flight_date": flight[0], "flight": flight[1], "bc11": flight[2]}
+            for hawb in ("H1", "H2")
+        ]
+
+    async def captures(start, end):
+        from app.warehouse import current_warehouse
+
+        assert current_warehouse() == "cas"
+        assert start.astimezone(timezone.utc).isoformat() == "2026-11-30T17:00:00+00:00"
+        assert end.astimezone(timezone.utc).isoformat() == "2026-12-01T17:00:00+00:00"
+        return [{"mawb": "M1", "hawb": "H1", "part": 1, "parcel_id": 1,
+                 "status_ceisa": "queued", "created_at": datetime(2026, 11, 30, 17, tzinfo=timezone.utc)}]
+
+    monkeypatch.setattr(module, "fetch_captured_flight_manifest", manifest)
+    client.app.state.store = SimpleNamespace(daily_xray_captures=captures)
+    assert client.post("/api/auth/web-login", json={"email": "cas@paratekno.com", "password": "admin123"}).status_code == 200
+    missing = client.get("/api/daily-report/missing")
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "API endpoint not found"
+    response = client.get(report_path + "&warehouse=bgd")
+    assert response.status_code == 200
+    row, = response.json()["items"]
+    assert row["awb_unscanned"] == 1 and row["date"] == "2026-11-30"
+    exported = client.get("/api/daily-report/export?capture_date=2026-12-01")
+    assert exported.status_code == 200
+    with BytesIO(exported.content) as content:
+        workbook = load_workbook(content, read_only=True)
+        assert workbook.active["J6"].value == 5
+        workbook.close()

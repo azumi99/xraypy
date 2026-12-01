@@ -1,6 +1,6 @@
 import TablePagination from "./TablePagination";
 
-export default function PaginatedTable({ label, children, page, totalPages, onPageChange, recordCount, groupCount, recordLabel }) {
+export default function PaginatedTable({ label, children, page, totalPages, onPageChange, recordCount, groupCount, recordLabel, summary }) {
   const mode = groupCount == null ? "Non-Grouping" : `${groupCount} grup`;
   return (
     <div className="label-workspace min-w-0">
@@ -8,7 +8,7 @@ export default function PaginatedTable({ label, children, page, totalPages, onPa
         <table className="awb-data-table w-full">{children}</table>
       </div>
       <TablePagination page={page} totalPages={totalPages} onPageChange={onPageChange}
-        summary={`${recordCount} ${recordLabel} · ${mode}`} />
+        summary={summary ?? `${recordCount} ${recordLabel} · ${mode}`} />
     </div>
   );
 }

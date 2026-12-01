@@ -1,5 +1,8 @@
 import { formatTableDateTime } from "../tableDates";
 import TableFilterForm from "./TableFilterForm";
+import TableFilterSection from "./TableFilterSection";
+import TableWorkspace from "./TableWorkspace";
+import TableActionButton from "./TableActionButton";
 import PaginatedTable from "./PaginatedTable";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SuccessToast from "./SuccessToast";
@@ -167,7 +170,7 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
   </div>;
   const individual = (row) => <tr key={row.id}><td><input type="checkbox" aria-label={`Select label ${row.id}`} checked={selected.has(row.id)} onChange={() => toggle(row.id)} /></td>{rowCells(row)}<td>{actions([row])}</td></tr>;
 
-  return <div className="data-workspace label-workspace grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+  return <TableWorkspace>
     {notice && <SuccessToast title={notice.title} onClose={closeNotice} error={notice.error}>
       {notice.message}
     </SuccessToast>}
@@ -188,13 +191,21 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
         </div>
       </div>
     </section>
-    <section className="panel"><div className="flex flex-wrap items-center justify-between gap-3"><h3>Mode Tampilan</h3><div className="flex flex-wrap gap-2"><button className={grouped ? "btn-clay" : "btn-ghost"} aria-pressed={grouped} onClick={() => { setGrouped(true); setPage(1); }}>Grouping</button><button className={!grouped ? "btn-clay" : "btn-ghost"} aria-pressed={!grouped} onClick={() => { setGrouped(false); setPage(1); }}>Non-Grouping</button></div></div>
+    <TableFilterSection label="Filter Print Label">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3>Mode Tampilan</h3>
+        <div className="flex flex-wrap gap-2">
+          <TableActionButton primary={grouped} aria-pressed={grouped}
+            onClick={() => { setGrouped(true); setPage(1); }}>Grouping</TableActionButton>
+          <TableActionButton primary={!grouped} aria-pressed={!grouped}
+            onClick={() => { setGrouped(false); setPage(1); }}>Non-Grouping</TableActionButton>
+        </div>
+      </div>
       <TableFilterForm fields={filterFields} values={filters} suggestions={suggestions}
           onChange={(key, value) => setFilters((current) => ({ ...current, [key]: value }))} onApply={() => { setApplied(filters); setPage(1); }} onReset={() => {
         setFilters(emptyFilters); setApplied(emptyFilters); setPage(1);
-      }}>
-      </TableFilterForm>
-    </section>
+      }} />
+    </TableFilterSection>
     <section className="panel">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 mb-4">
         <button type="button" className="btn-ghost" disabled={!filtered.length} onClick={() => print(filtered)}>
@@ -239,5 +250,5 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
     </tbody>
       </PaginatedTable>
     </section>
-  </div>;
+  </TableWorkspace>;
 }

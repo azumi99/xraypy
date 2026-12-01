@@ -669,6 +669,17 @@ class PgVectorStore(IdentityStore):
             )
         return [_map_awb(r) for r in rows]
 
+    async def daily_xray_captures(self, start, end):
+        return await self._run(
+            """SELECT a.awb_number AS mawb, a.hawb_number AS hawb, a.part, a.status_ceisa,
+                      p.id AS parcel_id, p.created_at
+               FROM cv.parcel_identity p JOIN cv.awb a ON a.parcel_id=p.id
+               WHERE p.created_at >= $1 AND p.created_at < $2
+                 AND a.awb_number <> '' AND a.hawb_number <> ''
+                 AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)""",
+            start, end,
+        )
+
     async def awb_table_page(self, **options):
         query, params = page_query(postgres=True, warehouse=current_warehouse(), **options)
         rows = await self._run(query, *params)

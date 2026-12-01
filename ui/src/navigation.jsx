@@ -1,10 +1,11 @@
-import { BoxIcon, ClearanceIcon, PrinterIcon, QueueIcon, SettingsIcon, TableIcon, VideoIcon } from "./icons";
+import { BoxIcon, ClearanceIcon, DailyReportIcon, PrinterIcon, QueueIcon, SettingsIcon, TableIcon, VideoIcon } from "./icons";
 
 const TABS = [
   { path: "/dashboard", roles: ["operator", "bc"], label: "Dashboard", icon: <BoxIcon /> },
   { path: "/live", roles: ["operator"], label: "Xray", icon: <VideoIcon /> },
   { path: "/awb", roles: ["operator", "bc"], label: "Queue AWB", icon: <QueueIcon /> },
   { path: "/matrix", roles: ["operator", "bc"], label: "Matrix", icon: <TableIcon /> },
+  { path: "/daily-report", roles: ["operator"], label: "Rekap Harian", icon: <DailyReportIcon /> },
   { path: "/labels", roles: ["operator", "bc", "label_print"], label: "Print Label", icon: <PrinterIcon /> },
   { path: "/clearance-type", roles: ["operator", "label_print"], label: "Clearance Type", icon: <ClearanceIcon /> },
   { path: "/users", roles: ["admin"], label: "Manajemen User", icon: <SettingsIcon /> },
@@ -20,7 +21,8 @@ export function menusForRole(role = "operator") {
 export function grantableMenus(role = "operator") {
   if (role === "operator" || role === "admin") return menusForRole(role);
   if (role === "bc" || role === "label_print") {
-    return TABS.filter(({ path }) => ["/dashboard", "/awb", "/matrix", "/labels", "/clearance-type"].includes(path));
+    return TABS.filter(({ path }) => ["/dashboard", "/awb", "/matrix", "/labels", "/clearance-type"].includes(path)
+      || (role === "bc" && path === "/daily-report"));
   }
   return [];
 }

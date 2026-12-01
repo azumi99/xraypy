@@ -34,14 +34,12 @@ function captureRange(items) {
   return start === end ? start : `${start} – ${end}`;
 }
 
-function normalizeTime(value) {
-  const input = value.trim();
-  if (!input) return "";
-  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})$/.exec(input);
-  if (!match || Number(match[2]) > 23 || Number(match[3]) > 59) return null;
-  const date = new Date(`${match[1]}T00:00:00Z`);
-  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== match[1]) return null;
-  return `${match[1]}T${match[2]}:${match[3]}`;
+function captureFilterBound(value, end = false) {
+  if (!value) return null;
+  const dateOnly = value.length === 10;
+  const localTime = dateOnly ? `${value}T00:00` : value;
+  const timestamp = Date.parse(`${localTime}:00+07:00`);
+  return timestamp + (end ? (dateOnly ? 86_400_000 : 60_000) : 0);
 }
 
 export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, warehouse, readOnly = false }) {
@@ -54,6 +52,7 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
   const [manifests, setManifests] = useState({});
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [dateError, setDateError] = useState("");
+  const [withTime, setWithTime] = useState({});
   const [applied, setApplied] = useState(EMPTY_FILTERS);
   const [suggestions, setSuggestions] = useState({});
   const [suggestionField, setSuggestionField] = useState(null);
@@ -68,8 +67,8 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
   for (const field of ["mawb", "hawb", "clearance", "flight"]) {
     if (applied[field].trim()) query.set(field, applied[field].trim());
   }
-  if (applied.from) query.set("start", `${applied.from}:00+07:00`);
-  if (applied.to) query.set("end", new Date(Date.parse(`${applied.to}:00+07:00`) + 60_000).toISOString());
+  if (applied.from) query.set("start", applied.from);
+  if (applied.to) query.set("end", applied.to);
   const tablePath = `/awb/table?${query}`;
 
   const load = useCallback(async function loadAwbs() {
@@ -213,34 +212,53 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
           suggestions={Object.fromEntries(filterFields.map(([key]) => [key, suggestions[key] ?? EMPTY_ITEMS]))}
           onFieldFocus={setSuggestionField}
           onChange={(key, value) => { setSuggestionField(key); setFilters((current) => ({ ...current, [key]: value })); }} onApply={() => {
-          const from = normalizeTime(filters.from);
-          const to = normalizeTime(filters.to);
-          if (from === null || to === null) {
-            setDateError("Masukkan waktu X-ray dengan format YYYY-MM-DD HH:MM (WIB).");
+          const from = captureFilterBound(filters.from);
+          const to = captureFilterBound(filters.to, true);
+          if (Number.isNaN(from) || Number.isNaN(to)) {
+            setDateError("Isi tanggal X-ray yang valid. Jam dan menit opsional.");
             return;
           }
-          if (from && to && from > to) {
+          if (from !== null && to !== null && from >= to) {
             setDateError("Waktu akhir harus sama dengan atau setelah waktu mulai.");
             return;
           }
           setDateError("");
-          setApplied({ ...filters, from, to });
+          setApplied({ ...filters, from: from === null ? "" : new Date(from).toISOString(),
+            to: to === null ? "" : new Date(to).toISOString() });
           setPage(1);
-        }} onReset={() => { setDateError(""); setFilters(EMPTY_FILTERS); setApplied(EMPTY_FILTERS); setPage(1); }}>
+        }} onReset={() => { setDateError(""); setWithTime({}); setFilters(EMPTY_FILTERS); setApplied(EMPTY_FILTERS); setPage(1); }}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
             {[["from", "Dari Waktu X-ray (WIB)"], ["to", "Sampai Waktu X-ray (WIB)"]].map(([key, label]) => (
-              <label key={key} className="min-w-0 text-xs font-bold">
-                {label}
-                <span className={`awb-datetime mt-1 block ${filters[key] ? "" : "awb-datetime-empty"}`}>
-                  <input type="datetime-local" step={60} className="field" value={filters[key]}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setFilters((current) => ({ ...current, [key]: value }));
-                      setDateError("");
-                    }} />
-                  {!filters[key] && <span className="awb-datetime-hint" aria-hidden="true">YYYY-MM-DD HH:MM</span>}
-                </span>
-              </label>
+              <div key={key} className="min-w-0 text-xs">
+                <label className="block font-bold">
+                  {label}
+                  <span className={`awb-datetime mt-1 block ${filters[key] ? "" : "awb-datetime-empty"}`}>
+                    <input type={withTime[key] ? "datetime-local" : "date"} step={withTime[key] ? 60 : undefined}
+                      className="field" value={filters[key]}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setFilters((current) => ({ ...current, [key]: value }));
+                        setDateError("");
+                      }} />
+                    {!filters[key] && <span className="awb-datetime-hint" aria-hidden="true">
+                      {withTime[key] ? "YYYY-MM-DD HH:MM" : "YYYY-MM-DD"}
+                    </span>}
+                  </span>
+                </label>
+                <label className="muted mt-2 inline-flex items-center gap-2">
+                  <input type="checkbox" checked={Boolean(withTime[key])} onChange={(event) => {
+                    const enabled = event.target.checked;
+                    setWithTime((current) => ({ ...current, [key]: enabled }));
+                    setFilters((current) => {
+                      const day = current[key].slice(0, 10);
+                      const value = enabled && day ? `${day}T${key === "from" ? "00:00" : "23:59"}` : day;
+                      return { ...current, [key]: value };
+                    });
+                    setDateError("");
+                  }} aria-label={`Pakai jam untuk ${label}`} />
+                  Pakai jam
+                </label>
+              </div>
             ))}
           </div>
           {dateError && <p role="alert" className="text-bad text-xs mt-2">{dateError}</p>}

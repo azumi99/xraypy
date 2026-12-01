@@ -279,6 +279,9 @@ class SqliteStore(IdentityStore):
                     group_keys = ", ".join(key.replace("a.", "") for key in GROUP_KEYS)
                     for table in ("awb_bgd", "awb_cas"):
                         raw.execute(f"CREATE INDEX IF NOT EXISTS ix_{table}_table_group ON {table} ({group_keys})")
+                        raw.execute(f"CREATE INDEX IF NOT EXISTS ix_{table}_parcel_capture ON {table} (parcel_id)")
+                    for table in ("parcel_identity_bgd", "parcel_identity_cas"):
+                        raw.execute(f"DROP INDEX IF EXISTS ix_{table}_daily_xray")
                     if raw.execute("PRAGMA foreign_key_check").fetchone():
                         raise RuntimeError("Foreign key violation after AWB migration")
                     raw.commit()
@@ -1035,6 +1038,21 @@ class SqliteStore(IdentityStore):
 
     async def list_awbs(self, status: str | None = None) -> list[AwbRecord]:
         return await asyncio.to_thread(self._list_awbs_sync, status)
+
+    async def daily_xray_captures(self, start, end):
+        def lookup():
+            with self._lock:
+                return self._connect().execute(
+                    """SELECT a.awb_number AS mawb, a.hawb_number AS hawb, a.part, a.status_ceisa,
+                              p.id AS parcel_id, p.created_at
+                       FROM parcel_identity p JOIN awb a ON a.parcel_id=p.id
+                       WHERE p.created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                         AND julianday(p.created_at) >= julianday(?) AND julianday(p.created_at) < julianday(?)
+                         AND a.awb_number <> '' AND a.hawb_number <> ''
+                         AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)""",
+                    (start.isoformat(), end.isoformat()),
+                ).fetchall()
+        return await asyncio.to_thread(lookup)
 
     async def awb_table_page(self, **options):
         query, params = page_query(postgres=False, warehouse=current_warehouse(), **options)

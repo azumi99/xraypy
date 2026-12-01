@@ -13,6 +13,7 @@ import PrintLabelGuide from "./components/PrintLabelGuide";
 import { warehousePath } from "./routes";
 import SettingsTab from "./components/SettingsTab";
 import UsersTab from "./components/UsersTab";
+const DailyReportTab = lazy(() => import("./components/DailyReportTab"));
 const Dashboard = lazy(() => import("./components/Dashboard"));
 
 /** Router ringan berbasis History API — URL ikut berubah ke /namahalaman. */
@@ -327,6 +328,9 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
           {activePath === "/awb" && !awbDetailId && (
             <AwbTab key={user.access} warehouse={user.access} readOnly={readOnly || printOnly} onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />
           )}
+          {activePath === "/daily-report" && <Suspense fallback={<div className="panel muted">Memuat rekap…</div>}>
+            <DailyReportTab key={user.access} />
+          </Suspense>}
           {activePath === "/matrix" && <MatrixTab key={user.access} onEvent={onEvent} connected={connected} />}
           {activePath === "/labels" && (showingPrintGuide
             ? <PrintLabelGuide labelsPath={labelsPath} />

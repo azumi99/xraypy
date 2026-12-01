@@ -4,7 +4,7 @@ import re
 
 ROLE_MENUS = {
     "admin": ("/users",),
-    "operator": ("/dashboard", "/live", "/awb", "/matrix", "/labels", "/clearance-type", "/settings"),
+    "operator": ("/dashboard", "/live", "/awb", "/matrix", "/daily-report", "/labels", "/clearance-type", "/settings"),
     "bc": ("/dashboard", "/awb", "/matrix", "/labels"),
     "label_print": ("/labels", "/clearance-type"),
     "pjt_label_print": ("/labels", "/clearance-type"),
@@ -12,7 +12,7 @@ ROLE_MENUS = {
 READ_ONLY_MENUS = ("/dashboard", "/awb", "/matrix", "/labels", "/clearance-type")
 GRANTABLE_MENUS = {
     **ROLE_MENUS,
-    "bc": READ_ONLY_MENUS,
+    "bc": (*READ_ONLY_MENUS, "/daily-report"),
     "label_print": READ_ONLY_MENUS,
     "pjt_label_print": READ_ONLY_MENUS,
 }
@@ -47,6 +47,8 @@ def api_allowed(path, method, menus):
     ):
         root = path.split("/")[2]
         return {"labels": "/labels", "clearance-types": "/clearance-type", "settings": "/settings"}[root] in allowed
+    if path in ("/api/daily-report", "/api/daily-report/export"):
+        return method in ("GET", "HEAD") and "/daily-report" in allowed
     if path == "/api/awb/matrix/export":
         return "/matrix" in allowed
     if path in ("/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent"):
@@ -89,7 +91,7 @@ def granted_read_allowed(path, method, user):
         or path in {
             "/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent",
             "/api/session/state", "/api/session/batches", "/api/sync/status", "/api/sync/photo",
-            "/api/clearance-types",
+            "/api/clearance-types", "/api/daily-report", "/api/daily-report/export",
         }
         or bool(re.fullmatch(r"/api/awb/[0-9]+(?:/manifest|/xray-preview/(?:top|side))?", path))
     )

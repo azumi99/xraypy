@@ -177,3 +177,64 @@ async def search_flights(warehouse, query, *, suggestions=False):
     if warehouse == "cas":
         return []
     return await asyncio.to_thread(_flight_search, warehouse, query, suggestions=suggestions)
+
+
+def _captured_flight_manifest(warehouse, pairs):
+    if warehouse == "cas":
+        source = """
+            SELECT d.NO_MASTER_BL_AWB AS mawb, d.NO_HOST_BL_AWB AS hawb,
+                   d.JUMLAH_KEMASAN AS quantity, h.TGL_TIBA AS flight_date,
+                   h.NO_VOYAGE AS flight, h.NO_BC_11 AS bc11
+            FROM tpsonline_cas.nvocc_header h
+            JOIN tpsonline_cas.nvocc_detil d ON d.NOMOR_AJU=h.NOMOR_AJU
+        """
+        awbs = "(d.NO_MASTER_BL_AWB, d.NO_HOST_BL_AWB)"
+        flights = "(h.TGL_TIBA, COALESCE(TRIM(h.NO_VOYAGE), ''), COALESCE(TRIM(h.NO_BC_11), ''))"
+        order = "h.id DESC, d.id DESC"
+    else:
+        source = """
+            SELECT MasterAWB AS mawb, HostAWB AS hawb, Quantity AS quantity,
+                   DateOfFlight AS flight_date, FlightNo AS flight, bc11 FROM imp_hostawb
+        """
+        awbs = "(MasterAWB, HostAWB)"
+        flights = "(DateOfFlight, COALESCE(TRIM(FlightNo), ''), COALESCE(TRIM(bc11), ''))"
+        order = "noid DESC"
+
+    def lookup(cursor, columns, keys):
+        width = len(keys[0])
+        placeholders = ",".join(["(" + ",".join(["%s"] * width) + ")"] * len(keys))
+        cursor.execute(
+            f"{source} WHERE {columns} IN ({placeholders}) ORDER BY {order}",
+            tuple(value for key in keys for value in key),
+        )
+        return cursor.fetchall()
+
+    selected_pairs = set(pairs)
+    assigned = {}
+    manifest_rows = []
+    conn = _connect(warehouse)
+    try:
+        with conn.cursor() as cursor:
+            for start in range(0, len(pairs), 250):
+                for row in lookup(cursor, awbs, pairs[start:start + 250]):
+                    pair = manifest_pair(row)
+                    if pair in selected_pairs:
+                        assigned.setdefault(pair, manifest_flight(row))
+            flight_keys = sorted({key for key in assigned.values() if key[0]})
+            for start in range(0, len(flight_keys), 100):
+                manifest_rows.extend(lookup(cursor, flights, flight_keys[start:start + 100]))
+    finally:
+        conn.close()
+    return assigned, manifest_rows
+
+
+def manifest_pair(row):
+    return tuple(str(row[field] or "").strip() for field in ("mawb", "hawb"))
+
+
+def manifest_flight(row):
+    return tuple(str(row[field] or "").strip() for field in ("flight_date", "flight", "bc11"))
+
+
+async def fetch_captured_flight_manifest(warehouse, pairs):
+    return await asyncio.to_thread(_captured_flight_manifest, warehouse, pairs)

@@ -1,18 +1,20 @@
 import { formatTableDateTime } from "../tableDates";
 import TableFilterForm from "./TableFilterForm";
+import TableFilterSection from "./TableFilterSection";
+import TableActionButton from "./TableActionButton";
 import TablePagination from "./TablePagination";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
 import { shouldRefreshAwbs } from "../awbEvents";
 import ExpandRowButton from "./ExpandRowButton";
 import SuccessToast from "./SuccessToast";
-import SuggestionFilter from "./SuggestionFilter";
 
 const PAGE_SIZES = [10, 20, 50, 100];
 const EMPTY_FILTERS = { mawb: "", hawb: "", from: "", to: "" };
 const FILTER_FIELDS = [
   ["mawb", "MAWB"], ["hawb", "HAWB"],
-  ["from", "Dari waktu foto X-ray (WIB)"], ["to", "Sampai waktu foto X-ray (WIB)"],
+  ["from", "Dari waktu foto X-ray (WIB)", "datetime-local"],
+  ["to", "Sampai waktu foto X-ray (WIB)", "datetime-local"],
 ];
 function captureTimestamp(item) {
   const parcel = item.parcel;
@@ -223,7 +225,7 @@ export default function MatrixTab({ onEvent, connected }) {
 
   return (
     <div className="data-workspace label-workspace grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-      <section className="panel" aria-label="Filter Matrix">
+      <TableFilterSection label="Filter Matrix">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <h3 id="matrix-display-mode">Mode Tampilan</h3>
           <div className="flex flex-wrap gap-2" role="group" aria-labelledby="matrix-display-mode">
@@ -235,30 +237,18 @@ export default function MatrixTab({ onEvent, connected }) {
             ))}
           </div>
         </div>
-        <TableFilterForm applyDisabled={invalidRange} onApply={() => {
+        <TableFilterForm fields={FILTER_FIELDS} values={filters} suggestions={suggestions}
+          onChange={(key, value) => setFilters((current) => ({ ...current, [key]: value }))}
+          applyDisabled={invalidRange} invalidNativeFields={invalidRange} onApply={() => {
           if (invalidRange) return;
           setApplied(filters);
           setPage(1);
         }} onReset={() => { setFilters(EMPTY_FILTERS); setApplied(EMPTY_FILTERS); setPage(1); }}>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {FILTER_FIELDS.map(([key, label]) => {
-              const options = suggestions[key];
-              const update = (value) => setFilters((current) => ({ ...current, [key]: value }));
-              if (options) return <SuggestionFilter key={key} label={label}
-                value={filters[key]} options={options} onChange={update} />;
-              return <label key={key} className="text-xs font-bold min-w-0">
-                {label}
-                <input className="field mt-1" type="datetime-local" value={filters[key]}
-                  aria-invalid={invalidRange || undefined}
-                  onChange={(event) => update(event.target.value)} />
-              </label>;
-            })}
-          </div>
           {invalidRange && <p role="alert" className="text-bad text-sm mt-3">
             Waktu akhir harus sama dengan atau setelah waktu mulai.
           </p>}
         </TableFilterForm>
-      </section>
+      </TableFilterSection>
       <section className="panel awb-table-panel">
         {error && <p role="alert" className="text-bad mb-3">Data Matrix gagal dimuat.{" "}
           <button type="button" className="btn-ghost" onClick={() => setRevision((value) => value + 1)}>Coba lagi</button>
@@ -271,11 +261,11 @@ export default function MatrixTab({ onEvent, connected }) {
             }}>
             {PAGE_SIZES.map((size) => <option key={size} value={size}>{size}</option>)}
           </select>
-          <button type="button" className="btn-clay" disabled={!filtered.length} onClick={() => {
+          <TableActionButton primary disabled={!filtered.length} onClick={() => {
             setExportError("");
             setExportNotice(null);
             exportDialog.current?.showModal();
-          }}>Export</button>
+          }}>Export</TableActionButton>
         </div>
         <div className="awb-table-scroll" tabIndex={0} role="region" aria-label="Tabel Matrix, dapat digeser horizontal">
           <table className="awb-data-table w-full">
