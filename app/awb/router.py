@@ -309,13 +309,17 @@ def _render_xray_frame(source: Path | bytes, detail: dict[str, Any], view: str) 
     captured = detail["parcel"].get("created_at")
     if captured:
         timestamp = datetime.fromisoformat(captured).astimezone(timezone(timedelta(hours=7)))
-        caption += timestamp.strftime(" · %d/%m/%Y %H:%M WIB")
+        months = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+        caption += (
+            f" · Capture {timestamp.day} {months[timestamp.month - 1]} {timestamp.year}, "
+            f"{timestamp:%H.%M} WIB"
+        )
     draw.text((pad, bar // 2), "Xray Cargo", fill="#f2f6fa", font=bold, anchor="lm")
     draw.text((width - pad, bar // 2), fit(caption, width - round(74 * scale), regular),
               fill="#f2cb79", font=regular, anchor="rm")
     fields = (
-        ("HAWB", detail.get("hawb_number") or "—"),
         ("MAWB", detail.get("awb_number") or "—"),
+        ("HAWB", detail.get("hawb_number") or "—"),
         ("Part", f"{detail.get('part') or '—'} / {detail.get('total') or '—'}"),
     )
     column = width // len(fields)

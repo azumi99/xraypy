@@ -26,10 +26,10 @@ function XrayFrame({ item, parcel, reference, view }) {
   const recordedAt = timestamp && !Number.isNaN(timestamp.getTime())
     ? timestamp.toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short" })
     : null;
-  const caption = `${side ? "Tampak Samping" : "Tampak Atas"}${recordedAt ? ` · ${recordedAt} WIB` : ""}`;
+  const caption = `${side ? "Tampak Samping" : "Tampak Atas"}${recordedAt ? ` · Capture ${recordedAt} WIB` : ""}`;
   const fields = [
-    ["HAWB", item.hawb_number || "—"],
     ["MAWB", item.awb_number || "—"],
+    ["HAWB", item.hawb_number || "—"],
     ["Part", `${item.part ?? "—"} / ${item.total ?? "—"}`],
   ];
   return (
