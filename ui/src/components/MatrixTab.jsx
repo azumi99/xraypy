@@ -1,8 +1,12 @@
+import { formatTableDateTime } from "../tableDates";
+import TableFilterForm from "./TableFilterForm";
+import TablePagination from "./TablePagination";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
 import { shouldRefreshAwbs } from "../awbEvents";
 import ExpandRowButton from "./ExpandRowButton";
 import SuccessToast from "./SuccessToast";
+import SuggestionFilter from "./SuggestionFilter";
 
 const PAGE_SIZES = [10, 20, 50, 100];
 const EMPTY_FILTERS = { mawb: "", hawb: "", from: "", to: "" };
@@ -10,10 +14,6 @@ const FILTER_FIELDS = [
   ["mawb", "MAWB"], ["hawb", "HAWB"],
   ["from", "Dari waktu foto X-ray (WIB)"], ["to", "Sampai waktu foto X-ray (WIB)"],
 ];
-const dateTime = new Intl.DateTimeFormat("id-ID", {
-  dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta",
-});
-
 function captureTimestamp(item) {
   const parcel = item.parcel;
   return parcel?.crop_ref || parcel?.crop_ref_side ? Date.parse(parcel.created_at) : NaN;
@@ -26,8 +26,8 @@ function orderedPieces(shipment) {
 
 function formatTimeRange(first, last, expanded) {
   if (last === null) return "—";
-  if (!expanded || first === last) return dateTime.format(last);
-  return `${dateTime.format(first)} – ${dateTime.format(last)}`;
+  if (!expanded || first === last) return formatTableDateTime(last);
+  return `${formatTableDateTime(first)} – ${formatTableDateTime(last)}`;
 }
 
 function groupByHawb(items) {
@@ -92,6 +92,7 @@ export default function MatrixTab({ onEvent, connected }) {
   const [applied, setApplied] = useState(EMPTY_FILTERS);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [grouped, setGrouped] = useState(true);
   const [manifests, setManifests] = useState({});
   const [expanded, setExpanded] = useState(null);
   const exportDialog = useRef(null);
@@ -137,11 +138,17 @@ export default function MatrixTab({ onEvent, connected }) {
     mawb: [...new Set(groups.flatMap(({ shipments }) => [...shipments.keys()]).filter(Boolean))].sort(),
     hawb: groups.map(({ hawb }) => hawb).filter(Boolean).sort(),
   }), [groups]);
-  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const records = filtered.flatMap(({ hawb, shipments }) => [...shipments].flatMap(([mawb, shipment]) =>
+    orderedPieces(shipment).map((item) => ({ item, hawb, mawb, shipment }))));
+  const tableRows = grouped ? filtered : records;
+  const pages = Math.max(1, Math.ceil(tableRows.length / pageSize));
   const current = Math.min(page, pages);
-  const visible = filtered.slice((current - 1) * pageSize, current * pageSize);
-  const manifestKey = JSON.stringify(visible.flatMap(({ hawb, shipments }) =>
-    hawb ? [...shipments].filter(([mawb]) => mawb).map(([, shipment]) => shipment.id) : []));
+  const visible = tableRows.slice((current - 1) * pageSize, current * pageSize);
+  const manifestIds = grouped
+    ? visible.flatMap(({ hawb, shipments }) =>
+      hawb ? [...shipments].filter(([mawb]) => mawb).map(([, shipment]) => shipment.id) : [])
+    : visible.flatMap(({ hawb, mawb, shipment }) => hawb && mawb ? [shipment.id] : []);
+  const manifestKey = JSON.stringify([...new Set(manifestIds)]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -185,8 +192,8 @@ export default function MatrixTab({ onEvent, connected }) {
               mawb: mawb || "",
               hawb: hawb || "",
               pieces: item.part ?? null,
-              manifest_at: manifestTime === null ? "" : dateTime.format(manifestTime),
-              xray_at: Number.isFinite(captured) ? dateTime.format(captured) : "",
+              manifest_at: manifestTime === null ? "" : formatTableDateTime(manifestTime),
+              xray_at: Number.isFinite(captured) ? formatTableDateTime(captured) : "",
             };
           });
         }));
@@ -217,39 +224,40 @@ export default function MatrixTab({ onEvent, connected }) {
   return (
     <div className="data-workspace label-workspace grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
       <section className="panel" aria-label="Filter Matrix">
-        <form onSubmit={(event) => {
-          event.preventDefault();
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <h3 id="matrix-display-mode">Mode Tampilan</h3>
+          <div className="flex flex-wrap gap-2" role="group" aria-labelledby="matrix-display-mode">
+            {[[true, "Grouping HAWB"], [false, "Non-Grouping"]].map(([mode, label]) => (
+              <button key={label} type="button" className={grouped === mode ? "btn-clay" : "btn-ghost"}
+                aria-pressed={grouped === mode} onClick={() => { setGrouped(mode); setPage(1); setExpanded(null); }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <TableFilterForm applyDisabled={invalidRange} onApply={() => {
           if (invalidRange) return;
           setApplied(filters);
           setPage(1);
-        }}>
+        }} onReset={() => { setFilters(EMPTY_FILTERS); setApplied(EMPTY_FILTERS); setPage(1); }}>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {FILTER_FIELDS.map(([key, label]) => {
               const options = suggestions[key];
+              const update = (value) => setFilters((current) => ({ ...current, [key]: value }));
+              if (options) return <SuggestionFilter key={key} label={label}
+                value={filters[key]} options={options} onChange={update} />;
               return <label key={key} className="text-xs font-bold min-w-0">
                 {label}
-                <input className="field mt-1" type={options ? "text" : "datetime-local"}
-                  list={options ? `matrix-filter-${key}` : undefined} value={filters[key]}
-                  aria-invalid={!options && invalidRange ? true : undefined}
-                  onChange={(event) => setFilters({ ...filters, [key]: event.target.value })} />
-                {options && <datalist id={`matrix-filter-${key}`}>
-                  {options.map((value) => <option key={value} value={value} />)}
-                </datalist>}
+                <input className="field mt-1" type="datetime-local" value={filters[key]}
+                  aria-invalid={invalidRange || undefined}
+                  onChange={(event) => update(event.target.value)} />
               </label>;
             })}
           </div>
           {invalidRange && <p role="alert" className="text-bad text-sm mt-3">
             Waktu akhir harus sama dengan atau setelah waktu mulai.
           </p>}
-          <div className="flex flex-wrap gap-3 mt-4">
-            <button className="btn-clay" type="submit" disabled={invalidRange}>Apply Filters</button>
-            <button className="btn-ghost" type="button" onClick={() => {
-              setFilters(EMPTY_FILTERS);
-              setApplied(EMPTY_FILTERS);
-              setPage(1);
-            }}>Reset</button>
-          </div>
-        </form>
+        </TableFilterForm>
       </section>
       <section className="panel awb-table-panel">
         {error && <p role="alert" className="text-bad mb-3">Data Matrix gagal dimuat.{" "}
@@ -271,14 +279,26 @@ export default function MatrixTab({ onEvent, connected }) {
         </div>
         <div className="awb-table-scroll" tabIndex={0} role="region" aria-label="Tabel Matrix, dapat digeser horizontal">
           <table className="awb-data-table w-full">
-            <thead><tr><th scope="col" aria-label="Buka atau tutup rincian" className="w-12"></th><th scope="col">MAWB</th><th scope="col">HAWB</th><th scope="col">Pieces</th>
+            <thead><tr>{grouped && <th scope="col" aria-label="Buka atau tutup rincian" className="w-12" />}<th scope="col">MAWB</th><th scope="col">HAWB</th><th scope="col">Pieces</th>
               <th scope="col">Waktu dibuat di manifest (WIB)</th><th scope="col">Waktu foto X-ray terakhir (WIB)</th>
               <th scope="col">Waktu kirim CEISA (WIB)</th></tr></thead>
             <tbody>
-              {!visible.length && <tr><td colSpan={7} className="muted text-center !py-8">
+              {!visible.length && <tr><td colSpan={grouped ? 7 : 6} className="muted text-center !py-8">
                 {error ? "Data tidak tersedia." : items === null ? "Memuat data…" : "Tidak ada AWB yang cocok."}
               </td></tr>}
-              {visible.map(({ key, hawb, shipments, firstCapture, capture }) => {
+              {!grouped && visible.map(({ item, hawb, mawb, shipment }) => {
+                const manifest = manifests[shipment.id];
+                const { quantities, manifestTime } = shipmentSummary([[mawb, shipment]], manifests);
+                const captured = captureTimestamp(item);
+                return <tr key={item.id}>
+                  <td>{mawb || "—"}</td><td>{hawb || "—"}</td>
+                  <td>Part {item.part ?? "—"} / {quantities[0] ?? "—"}</td>
+                  <td>{manifestTime === null && hawb && mawb && !manifest ? "Memuat…" : formatTimeRange(manifestTime, manifestTime, false)}</td>
+                  <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
+                  <td>—</td>
+                </tr>;
+              })}
+              {grouped && visible.map(({ key, hawb, shipments, firstCapture, capture }) => {
                 const entries = [...shipments];
                 const { results, quantities, pieces, firstManifestTime, manifestTime } = shipmentSummary(entries, manifests);
                 const pending = hawb && entries.some(([mawb], index) => mawb && !results[index]);
@@ -307,8 +327,8 @@ export default function MatrixTab({ onEvent, connected }) {
                           <td className="muted">{mawb || "—"}</td>
                           <td className="muted">{hawb || "—"}</td>
                           <td>Part {item.part ?? "—"} / {quantities[index] ?? "—"}</td>
-                          <td>{manifestTime === null ? "—" : dateTime.format(manifestTime)}</td>
-                          <td>{Number.isFinite(captured) ? dateTime.format(captured) : "—"}</td>
+                          <td>{manifestTime === null ? "—" : formatTableDateTime(manifestTime)}</td>
+                          <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
                           <td>—</td>
                         </tr>;
                       }),
@@ -322,15 +342,8 @@ export default function MatrixTab({ onEvent, connected }) {
             </tbody>
           </table>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-3 mt-4 text-xs muted">
-          <div className="flex items-center gap-3">
-            <button type="button" className="btn-ghost !py-1 !px-3" disabled={current <= 1}
-              onClick={() => setPage(current - 1)}>Prev</button>
-            <span>{current} / {pages}</span>
-            <button type="button" className="btn-ghost !py-1 !px-3" disabled={current >= pages}
-              onClick={() => setPage(current + 1)}>Next</button>
-          </div>
-        </div>
+        <TablePagination page={current} totalPages={pages} onPageChange={setPage}
+          summary={`${records.length} piece · ${grouped ? `${filtered.length} grup` : "Non-Grouping"}`} />
       </section>
       {exportNotice && <SuccessToast title="Export Matrix berhasil" onClose={closeExportNotice}>
         {exportNotice.count} baris piece diekspor ke {exportNotice.format.toUpperCase()}.

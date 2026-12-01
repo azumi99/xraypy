@@ -303,11 +303,11 @@
   .awb-total { background: var(--bg-cream); border: 1px solid var(--border); border-radius: 999px; color: var(--text-muted); font-size: 11px; font-weight: 700; padding: 6px 12px; }
   .awb-add { margin: 1.5rem 0; }
   .awb-toolbar { padding: 1rem 0; }
-  .awb-display-mode { padding: 14px; }
-  .awb-display-mode h3 { margin: 0; font-size: 14px; }
-  .awb-display-mode .btn-clay, .awb-display-mode .btn-ghost { padding: 7px 12px; border-width: 2px; border-radius: 9px; font-size: 11px; box-shadow: 3px 3px 0 var(--text); }
-  .awb-display-mode .field { padding: 6px 9px; border-width: 1px; border-radius: 8px; font-size: 12px; }
-  .awb-display-mode form > div { gap: 8px; margin-top: 12px; }
+  .awb-datetime { position: relative; }
+  .awb-datetime-hint { position: absolute; inset-inline-start: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 12px; font-weight: normal; pointer-events: none; }
+  .awb-datetime-empty:not(:focus-within) input { color: transparent; }
+  .awb-datetime-empty:not(:focus-within) input::-webkit-datetime-edit { opacity: 0; }
+  .awb-datetime:focus-within .awb-datetime-hint { display: none; }
   .awb-suggestion { position: relative; min-width: 0; }
   .awb-suggestion-list { position: absolute; z-index: 20; top: 100%; left: 0; right: 0; max-height: 180px; overflow-y: auto; margin-top: 4px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); box-shadow: 0 8px 20px rgba(0,0,0,.14); }
   .awb-suggestion-list button { display: block; width: 100%; padding: 8px 10px; border-radius: 6px; color: var(--text); text-align: left; font-size: 12px; overflow-wrap: anywhere; }
@@ -456,6 +456,7 @@
   .label-workspace .field:focus { border-color: var(--label-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--label-accent), transparent 75%); }
   .label-workspace .awb-data-table th, .label-workspace .awb-data-table td { padding: 9px 10px; }
   .label-workspace .awb-data-table th, .label-workspace .awb-data-table td { text-align: center; }
+  .label-workspace .data-table-compact th, .label-workspace .data-table-compact td { padding: 8px 7px; white-space: nowrap; }
   .label-workspace .awb-data-table input[type="checkbox"] { accent-color: #237969; }
   .label-actions { display: flex; align-items: center; justify-content: center; gap: 6px; }
   .label-action { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text-muted); font-size: 11px; font-weight: 700; line-height: 1; white-space: nowrap; transition: border-color .15s, color .15s, background .15s; }
@@ -463,6 +464,9 @@
   .label-action-print:hover { background: var(--accent-mint); border-color: var(--cta); color: var(--text); }
   .label-action-delete:hover { background: var(--primary-dark); border-color: #bd5961; color: var(--text); }
   .label-action:focus-visible { outline: 2px solid var(--cta); outline-offset: 2px; }
+  .filter-suggestions { position: absolute; z-index: 15; inset-inline: 0; margin-top: 4px; max-height: 240px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); box-shadow: 0 8px 20px rgb(0 0 0 / 18%); }
+  .filter-suggestions li { padding: 8px 12px; cursor: pointer; font-size: 13px; overflow-wrap: anywhere; }
+  .filter-suggestions li:hover, .filter-suggestions li[aria-selected="true"] { background: var(--accent-mint); }
   :root[data-theme="light"] .label-workspace { --label-accent: #446d7d; }
   :root[data-theme="light"] .label-workspace .btn-clay { background: var(--cta); border-color: var(--cta-dark); color: #102c1c; }
 

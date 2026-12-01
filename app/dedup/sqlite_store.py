@@ -114,6 +114,7 @@ CREATE TABLE IF NOT EXISTS session (
 CREATE TABLE IF NOT EXISTS clearance_type (
     warehouse TEXT NOT NULL CHECK (warehouse IN ('cas', 'bgd')),
     mawb TEXT NOT NULL, hawb TEXT NOT NULL, clearance_type TEXT NOT NULL,
+    tglawb TEXT, nomor_aju TEXT, pjt_code TEXT,
     PRIMARY KEY (warehouse, mawb, hawb)
 );
 CREATE TABLE IF NOT EXISTS xray_device (
@@ -162,6 +163,10 @@ class SqliteStore(IdentityStore):
                     self._conn.execute(f"ALTER TABLE {name} RENAME TO {name}_bgd")
             self._conn.executescript(warehouse_sql(_SCHEMA, "bgd"))
             self._conn.executescript(warehouse_sql(_SCHEMA, "cas"))
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(clearance_type)")}
+            for column in ("tglawb", "nomor_aju", "pjt_code"):
+                if column not in columns:
+                    self._conn.execute(f"ALTER TABLE clearance_type ADD COLUMN {column} TEXT")
         return _WarehouseConnection(self._conn)
 
     async def initialize(self) -> None:
@@ -370,9 +375,23 @@ class SqliteStore(IdentityStore):
         def run():
             with self._lock:
                 return [dict(row) for row in self._connect().execute(
-                    "SELECT mawb, hawb, clearance_type FROM clearance_type WHERE warehouse=? ORDER BY mawb, hawb",
+                    "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM clearance_type WHERE warehouse=? ORDER BY hawb, mawb",
                     (current_warehouse(),),
                 )]
+        return await asyncio.to_thread(run)
+
+    async def delete_clearance_type(self, mawb: str, hawb: str) -> bool:
+        return bool(await self.delete_clearance_types([(mawb, hawb)]))
+
+    async def delete_clearance_types(self, keys: list[tuple[str, str]]) -> int:
+        def run():
+            warehouse = current_warehouse()
+            with self._lock, self._connect() as conn:
+                return conn.executemany(
+                    "DELETE FROM clearance_type WHERE warehouse=? AND mawb=? AND hawb=?",
+                    ((warehouse, mawb, hawb) for mawb, hawb in keys),
+                ).rowcount
+
         return await asyncio.to_thread(run)
 
     async def import_clearance_types(self, rows):
@@ -382,9 +401,13 @@ class SqliteStore(IdentityStore):
                 conn = self._connect()
                 with conn:
                     conn.executemany(
-                        """INSERT INTO clearance_type (warehouse, mawb, hawb, clearance_type)
-                           VALUES (?, ?, ?, ?)
-                           ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET clearance_type=excluded.clearance_type""",
+                        """INSERT INTO clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
+                               clearance_type=excluded.clearance_type,
+                               tglawb=COALESCE(excluded.tglawb, clearance_type.tglawb),
+                               nomor_aju=COALESCE(excluded.nomor_aju, clearance_type.nomor_aju),
+                               pjt_code=COALESCE(excluded.pjt_code, clearance_type.pjt_code)""",
                         [(warehouse, *row) for row in rows],
                     )
         await asyncio.to_thread(run)

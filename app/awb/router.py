@@ -437,11 +437,18 @@ async def get_manifest(awb_id: int, request: Request, _: None = Depends(require_
 
 @router.get("")
 async def list_all(
-    status: str | None = None, request: Request = None, _: None = Depends(require_operator)
+    status: str | None = None, include_clearance: bool = False, request: Request = None, _: None = Depends(require_operator)
 ) -> dict[str, Any]:  # type: ignore[assignment]
     service = request.app.state.awb
     items = await service.all(status)
-    return await _dump_list(request, items)
+    result = await _dump_list(request, items)
+    if include_clearance and items:
+        by_hawb = {}
+        for row in await request.app.state.store.list_clearance_types():
+            by_hawb.setdefault(row["hawb"], set()).add(row["clearance_type"])
+        for item in result["items"]:
+            item["clearance_types"] = sorted(by_hawb.get(item["hawb_number"], ()))
+    return result
 
 
 @router.delete("/{awb_id}")

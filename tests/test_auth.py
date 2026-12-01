@@ -416,14 +416,19 @@ def test_login_ip_limit_blocks_multiple_accounts(client):
 
 
 def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_path):
+    from app.awb.service import AwbService
+    from app.warehouse import warehouse_context
+    from datetime import datetime
     from io import BytesIO
 
     from openpyxl import Workbook, load_workbook
 
-    def workbook(rows):
+    full_header = ("MAWB", "Tgl AWB", "HAWB", "Nomor AJU", "Clearance Type", "Kode PJT")
+
+    def workbook(rows, columns=("mawb", "hawb", "clearance_type")):
         output = BytesIO()
         sheet = Workbook()
-        sheet.active.append(["mawb", "hawb", "clearance_type"])
+        sheet.active.append(columns)
         for row in rows:
             sheet.active.append(row)
         sheet.save(output)
@@ -446,17 +451,49 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         assert template.status_code == 200
         with BytesIO(template.content) as content:
             header = load_workbook(content, read_only=True)
-            assert list(header.active.values) == [("mawb", "hawb", "clearance_type")]
+            assert next(header.active.values) == full_header
+            assert all(not any(row) for row in list(header.active.values)[1:])
+            assert header.sheetnames == ["Clearance Type", "Contoh"]
+            example_header, example, *_ = list(header["Contoh"].values)
+            assert example_header == full_header
+            assert example[1] == datetime(2026, 11, 30)
+            assert example[3] == "000000000000000000000000000001"
             header.close()
+        assert client.post(f"{path}/import", files={"file": ("template.xlsx", template.content)}).status_code == 400
         assert client.post(f"{path}/import", files=workbook([("M1", "H1", "A")])).json() == {"saved": 1}
         login("bgd")
         assert client.get(path).json() == []
-        assert client.post(f"{path}/import", files=workbook([("M1", "H1", "B")])).status_code == 200
+        assert client.post(f"{path}/import", files=workbook(
+            [("M1", datetime(2026, 11, 10), "H1", "00123", "B", "PJT-A")], full_header,
+        )).status_code == 200
         assert client.post(f"{path}/import", files=workbook([("M1", "H1", "C")])).status_code == 200
         assert client.post(f"{path}/import", files=workbook([("M2", "H2", "A"), ("M3", "H3", "")])).status_code == 400
-        assert client.get(path).json() == [{"mawb": "M1", "hawb": "H1", "clearance_type": "C"}]
+        assert client.get(path).json() == [{
+            "mawb": "M1", "tglawb": "2026-11-10", "hawb": "H1", "nomor_aju": "00123",
+            "clearance_type": "C", "pjt_code": "PJT-A",
+        }]
         login("cas")
-        assert client.get(path).json() == [{"mawb": "M1", "hawb": "H1", "clearance_type": "A"}]
+        assert client.get(path).json() == [{
+            "mawb": "M1", "tglawb": None, "hawb": "H1", "nomor_aju": None,
+            "clearance_type": "A", "pjt_code": None,
+        }]
+        client.app.state.awb = AwbService(settings, store)
+        token = warehouse_context.set("cas")
+        try:
+            asyncio.run(store.insert_awb("DIFFERENT-MAWB", hawb_number="H1"))
+        finally:
+            warehouse_context.reset(token)
+        awbs = client.get("/api/awb?include_clearance=true").json()["items"]
+        assert awbs[0]["clearance_types"] == ["A"]
+        key = {"mawb": "M1", "hawb": "H1"}
+        assert client.post(f"{path}/delete", json=key).json() == {"deleted": 1}
+        assert client.post(f"{path}/delete", json=key).status_code == 404
+        login("bgd")
+        assert client.get(path).json()[0]["clearance_type"] == "C"
+        assert client.post(f"{path}/import", files=workbook([("M2", "H1", "A"), ("M3", "H1", "B")])).status_code == 200
+        second_key = {"mawb": "M2", "hawb": "H1"}
+        assert client.post(f"{path}/delete-many", json={"items": [key, second_key, second_key]}).json() == {"deleted": 2}
+        assert [row["mawb"] for row in client.get(path).json()] == ["M3"]
         assert asyncio.run(client.app.state.auth_store.create_user(
             "clearance-pjt@example.com", "cas", "label_print", "test-clearance-password", "PJT-A",
         ))

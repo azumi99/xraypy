@@ -1,17 +1,17 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { formatTableDateTime } from "../tableDates";
+import TableFilterForm from "./TableFilterForm";
+import PaginatedTable from "./PaginatedTable";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SuccessToast from "./SuccessToast";
 import JsBarcode from "jsbarcode";
 import QRCode from "qrcode";
 import api, { post } from "../api";
 import ExpandRowButton from "./ExpandRowButton";
 
+const filterFields = [["mawb", "MAWB"], ["hawb", "HAWB"], ["airlines_name", "Airlines"], ["flight_no", "Flight"]];
 const emptyFilters = { mawb: "", hawb: "", airlines_name: "", flight_no: "" };
 const groupKey = (row) => JSON.stringify([row.mawb, row.hawb, row.pjt_code ?? null]);
 const escapeHtml = (value) => String(value ?? "-").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-
-const createdAtFormatter = new Intl.DateTimeFormat("id-ID", {
-  dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Jakarta",
-});
 
 function createdAtTimestamp(value) {
   if (!value) return NaN;
@@ -22,7 +22,7 @@ function createdAtTimestamp(value) {
 
 function formatCreatedAt(value) {
   const timestamp = createdAtTimestamp(value);
-  return Number.isFinite(timestamp) ? createdAtFormatter.format(timestamp) : "—";
+  return Number.isFinite(timestamp) ? formatTableDateTime(timestamp) : "—";
 }
 
 async function printLabels(rows, parts, setError) {
@@ -113,6 +113,10 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
   for (const members of allGroups.values()) {
     [...members].sort((a, b) => a.id - b.id).forEach((row, i) => parts.set(row.id, row.part ?? i + 1));
   }
+  const suggestions = useMemo(() => Object.fromEntries(filterFields.map(([key]) => [
+    key, [...new Set(rows.map((row) => row[key]).filter(Boolean))].sort(),
+  ])), [rows]);
+
   const filtered = rows.filter((row) => Object.entries(applied).every(([key, value]) => String(row[key] ?? "").toLowerCase().includes(value.trim().toLowerCase())));
   const groups = new Map();
   for (const row of filtered) {
@@ -184,8 +188,12 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
         </div>
       </div>
     </section>
-    <section className="panel"><div className="flex flex-wrap items-center justify-between gap-3"><h3>Display Mode</h3><div className="flex flex-wrap gap-2"><button className={grouped ? "btn-clay" : "btn-ghost"} aria-pressed={grouped} onClick={() => { setGrouped(true); setPage(1); }}>Grouping</button><button className={!grouped ? "btn-clay" : "btn-ghost"} aria-pressed={!grouped} onClick={() => { setGrouped(false); setPage(1); }}>Non-Grouping</button></div></div>
-      <form onSubmit={(e) => { e.preventDefault(); setApplied(filters); setPage(1); }}><div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4">{[["mawb", "MAWB"], ["hawb", "HAWB"], ["airlines_name", "Airlines"], ["flight_no", "Flight"]].map(([key, label]) => <label key={key} className="text-xs font-bold">{label}<input className="field mt-1" list={`label-filter-${key}`} value={filters[key]} onChange={(e) => setFilters({ ...filters, [key]: e.target.value })} /><datalist id={`label-filter-${key}`}>{[...new Set(rows.map((row) => row[key]).filter(Boolean))].sort().map((value) => <option key={value} value={value} />)}</datalist></label>)}</div><div className="flex gap-3 mt-4"><button className="btn-clay" type="submit">Apply Filters</button><button className="btn-ghost" type="button" onClick={() => { setFilters(emptyFilters); setApplied(emptyFilters); setPage(1); }}>Reset</button></div></form>
+    <section className="panel"><div className="flex flex-wrap items-center justify-between gap-3"><h3>Mode Tampilan</h3><div className="flex flex-wrap gap-2"><button className={grouped ? "btn-clay" : "btn-ghost"} aria-pressed={grouped} onClick={() => { setGrouped(true); setPage(1); }}>Grouping</button><button className={!grouped ? "btn-clay" : "btn-ghost"} aria-pressed={!grouped} onClick={() => { setGrouped(false); setPage(1); }}>Non-Grouping</button></div></div>
+      <TableFilterForm fields={filterFields} values={filters} suggestions={suggestions}
+          onChange={(key, value) => setFilters((current) => ({ ...current, [key]: value }))} onApply={() => { setApplied(filters); setPage(1); }} onReset={() => {
+        setFilters(emptyFilters); setApplied(emptyFilters); setPage(1);
+      }}>
+      </TableFilterForm>
     </section>
     <section className="panel">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 mb-4">
@@ -201,7 +209,9 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
           </button>}
         </div>
       </div>
-      <div className="awb-table-scroll" tabIndex={0} role="region" aria-label="Tabel label, dapat digeser horizontal"><table className="awb-data-table w-full"><thead><tr><th><input type="checkbox" aria-label="Select all filtered labels" checked={filtered.length > 0 && filtered.every((row) => selected.has(row.id))} onChange={(e) => setSelected((old) => { const next = new Set(old); filtered.forEach((row) => e.target.checked ? next.add(row.id) : next.delete(row.id)); return next; })} /></th><th>Part</th><th>MAWB</th><th>MAWB PCS</th><th>HAWB</th><th>HAWB PCS</th><th>Airlines</th><th>Flight</th><th>Route</th><th>Created At (WIB)</th><th>Actions</th></tr></thead><tbody>
+      <PaginatedTable label="Tabel label, dapat digeser horizontal" page={currentPage} totalPages={pages} onPageChange={setPage}
+        recordLabel="label" recordCount={filtered.length} groupCount={grouped ? groups.size : undefined}>
+        <thead><tr><th><input type="checkbox" aria-label="Select all filtered labels" checked={filtered.length > 0 && filtered.every((row) => selected.has(row.id))} onChange={(e) => setSelected((old) => { const next = new Set(old); filtered.forEach((row) => e.target.checked ? next.add(row.id) : next.delete(row.id)); return next; })} /></th><th>Part</th><th>MAWB</th><th>MAWB PCS</th><th>HAWB</th><th>HAWB PCS</th><th>Airlines</th><th>Flight</th><th>Route</th><th>Created At (WIB)</th><th>Actions</th></tr></thead><tbody>
       {loading ? <tr><td colSpan="11">Loading labels...</td></tr> : !filtered.length ? <tr><td colSpan="11">No labels found.</td></tr> :
         visible.map(([key, members]) => {
           const first = members[0];
@@ -226,6 +236,8 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
             {isExpanded && members.map(individual)}
           </Fragment>;
         })}
-    </tbody></table></div><div className="flex flex-wrap items-center justify-between gap-3 mt-4 text-xs muted"><span>{filtered.length} labels, {grouped ? `${groups.size} groups` : "individual view"}</span><div className="flex items-center gap-3"><button className="btn-ghost !py-1 !px-3" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>Prev</button><span>{currentPage} / {pages}</span><button className="btn-ghost !py-1 !px-3" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}>Next</button></div></div></section>
+    </tbody>
+      </PaginatedTable>
+    </section>
   </div>;
 }

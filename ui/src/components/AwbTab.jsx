@@ -1,3 +1,6 @@
+import { formatTableDateTime } from "../tableDates";
+import TableFilterForm from "./TableFilterForm";
+import PaginatedTable from "./PaginatedTable";
 import { useCallback, useEffect, useRef, useState } from "react";
 import api, { del } from "../api";
 import { TrashIcon } from "../icons";
@@ -7,7 +10,37 @@ import { shouldRefreshAwbs } from "../awbEvents";
 import { groupManifestRequests } from "../manifestRequests";
 
 const PAGE_SIZES = [10, 25, 50];
-const EMPTY_FILTERS = { mawb: "", hawb: "", airlines: "", flight: "", from: "", to: "" };
+const filterFields = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", "Clearance Type"], ["flight", "Flight"]];
+const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", from: "", to: "" };
+function captureTimestamp(item) {
+  const parcel = item.parcel;
+  return parcel?.crop_ref || parcel?.crop_ref_side ? Date.parse(parcel.created_at) : NaN;
+}
+
+function captureRange(items) {
+  let first = Infinity;
+  let last = -Infinity;
+  for (const item of items) {
+    const captured = captureTimestamp(item);
+    if (!Number.isFinite(captured)) continue;
+    first = Math.min(first, captured);
+    last = Math.max(last, captured);
+  }
+  if (!Number.isFinite(first)) return "—";
+  const start = formatTableDateTime(first);
+  const end = formatTableDateTime(last);
+  return start === end ? start : `${start} – ${end}`;
+}
+
+function normalizeTime(value) {
+  const input = value.trim();
+  if (!input) return "";
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})$/.exec(input);
+  if (!match || Number(match[2]) > 23 || Number(match[3]) > 59) return null;
+  const date = new Date(`${match[1]}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== match[1]) return null;
+  return `${match[1]}T${match[2]}:${match[3]}`;
+}
 
 export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, warehouse, readOnly = false }) {
   const [items, setItems] = useState([]);
@@ -30,7 +63,7 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
   const load = useCallback(async () => {
     const version = ++requestVersion.current;
     try {
-      const d = await api("/awb");
+      const d = await api("/awb?include_clearance=true");
       if (version !== requestVersion.current) return;
       d.items.sort((x, y) => y.id - x.id); // terbaru di atas (desc)
       setItems(d.items);
@@ -67,19 +100,19 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
 
   // DataTables: global search + length menu + paginate
   const q = search.trim().toLowerCase();
-  const matches = (a) => [a.awb_number, a.hawb_number, a.part, a.total, a.status, a.status === "PAIRED" ? "complete" : "", a.parcel?.idx].some((v) => String(v ?? "").toLowerCase().includes(q));
-  const manifestFilter = Boolean(applied.airlines.trim() || applied.flight.trim());
+  const matches = (a) => [a.awb_number, a.hawb_number, a.part, a.total, a.status, a.status === "PAIRED" ? "complete" : "", a.parcel?.idx, a.clearance_types?.join(", ")].some((v) => String(v ?? "").toLowerCase().includes(q));
+  const manifestFilter = Boolean(applied.flight.trim());
   const filteredItems = items.filter((item) => {
     const match = (value, query) => String(value ?? "").toLowerCase().includes(query.trim().toLowerCase());
     const manifest = manifests[item.id]?.data;
     return match(item.awb_number, applied.mawb) && match(item.hawb_number, applied.hawb)
-      && match(manifest?.airlines_code, applied.airlines) && match(manifest?.flight_no, applied.flight);
+      && match(item.clearance_types?.join(", "), applied.clearance) && match(manifest?.flight_no, applied.flight);
   });
   const fromTime = applied.from ? Date.parse(`${applied.from}:00+07:00`) : -Infinity;
   const toTime = applied.to ? Date.parse(`${applied.to}:00+07:00`) + 60_000 : Infinity;
   const matchesTime = (item) => {
     if (!applied.from && !applied.to) return true;
-    const timestamp = Date.parse(item.created_at);
+    const timestamp = captureTimestamp(item);
     return timestamp >= fromTime && timestamp < toTime;
   };
   const rows = grouped
@@ -111,51 +144,61 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
     for (let i = 0; i < concurrency; i++) void worker();
     return () => { active = false; };
   }, [pageKey, attempt]);
-  const firstEntry = filtered.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
-  const lastEntry = Math.min(safePage * pageSize, filtered.length);
 
-  const goto = (n) => setPage(Math.min(Math.max(1, n), totalPages));
+  const suggestions = Object.fromEntries(filterFields.map(([key]) => {
+    const values = items.flatMap((item) => key === "clearance" ? item.clearance_types ?? [] : [
+      key === "mawb" ? item.awb_number : key === "hawb" ? item.hawb_number : manifests[item.id]?.data?.flight_no,
+    ]);
+    return [key, [...new Set(values.filter(Boolean))].sort()];
+  }));
+
   const statusColor = { PAIRED: "text-ok", WAITING: "st-waiting", CANCELLED: "text-muted" };
 
   return (
     <div className="data-workspace grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 w-full">
-      <section className="panel awb-display-mode">
-        <div className="flex flex-wrap justify-end gap-2" role="group" aria-label="Display Mode">
-            <button type="button" className={grouped ? "btn-clay" : "btn-ghost"} aria-pressed={grouped} onClick={() => { setGrouped(true); setPage(1); }}>Grouping</button>
+      <section className="panel label-workspace">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 id="awb-display-mode-title">Mode Tampilan</h3>
+          <div className="flex flex-wrap gap-2" role="group" aria-labelledby="awb-display-mode-title">
+            <button type="button" className={grouped ? "btn-clay" : "btn-ghost"} aria-pressed={grouped} onClick={() => { setGrouped(true); setPage(1); }}>Grouping HAWB</button>
             <button type="button" className={!grouped ? "btn-clay" : "btn-ghost"} aria-pressed={!grouped} onClick={() => { setGrouped(false); setPage(1); }}>Non-Grouping</button>
+          </div>
         </div>
-        <form onSubmit={(e) => {
-          e.preventDefault();
-          if (filters.from && filters.to && filters.from > filters.to) {
+        <TableFilterForm fields={filterFields} values={filters} suggestions={suggestions}
+          onFieldFocus={(key) => { if (key === "flight") setLoadAllManifests(true); }}
+          onChange={(key, value) => setFilters((current) => ({ ...current, [key]: value }))} onApply={() => {
+          const from = normalizeTime(filters.from);
+          const to = normalizeTime(filters.to);
+          if (from === null || to === null) {
+            setDateError("Masukkan waktu X-ray dengan format YYYY-MM-DD HH:MM (WIB).");
+            return;
+          }
+          if (from && to && from > to) {
             setDateError("Waktu akhir harus sama dengan atau setelah waktu mulai.");
             return;
           }
           setDateError("");
-          setApplied(filters);
+          setApplied({ ...filters, from, to });
           setPage(1);
-        }}>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
-            {[["mawb", "MAWB"], ["hawb", "HAWB"], ["airlines", "Airlines"], ["flight", "Flight"]].map(([key, label]) => {
-              const values = items.map((item) => key === "mawb" ? item.awb_number : key === "hawb" ? item.hawb_number : key === "airlines" ? manifests[item.id]?.data?.airlines_code : manifests[item.id]?.data?.flight_no);
-              return <FilterSuggestion key={key} label={label} value={filters[key]} values={values} onFocus={() => { if (key === "airlines" || key === "flight") setLoadAllManifests(true); }} onChange={(value) => setFilters((current) => ({ ...current, [key]: value }))} />;
-            })}
-          </div>
+        }} onReset={() => { setDateError(""); setFilters(EMPTY_FILTERS); setApplied(EMPTY_FILTERS); setPage(1); }}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
-            {[["from", "Dari tanggal dan jam (WIB)"], ["to", "Sampai tanggal dan jam (WIB)"]].map(([key, label]) => (
+            {[["from", "Dari Waktu X-ray (WIB)"], ["to", "Sampai Waktu X-ray (WIB)"]].map(([key, label]) => (
               <label key={key} className="min-w-0 text-xs font-bold">
                 {label}
-                <input type="datetime-local" className="field mt-1" value={filters[key]}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setFilters((current) => ({ ...current, [key]: value }));
-                    setDateError("");
-                  }} />
+                <span className={`awb-datetime mt-1 block ${filters[key] ? "" : "awb-datetime-empty"}`}>
+                  <input type="datetime-local" step={60} className="field" value={filters[key]}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setFilters((current) => ({ ...current, [key]: value }));
+                      setDateError("");
+                    }} />
+                  {!filters[key] && <span className="awb-datetime-hint" aria-hidden="true">YYYY-MM-DD HH:MM</span>}
+                </span>
               </label>
             ))}
           </div>
           {dateError && <p role="alert" className="text-bad text-xs mt-2">{dateError}</p>}
-          <div className="flex gap-3 mt-4"><button className="btn-clay" type="submit">Apply Filters</button><button className="btn-ghost" type="button" onClick={() => { setDateError(""); setFilters(EMPTY_FILTERS); setApplied(EMPTY_FILTERS); setPage(1); }}>Reset</button></div>
-        </form>
+        </TableFilterForm>
       </section>
     <div className="panel awb-table-panel w-full">
       {error && <p role="alert" className="text-bad text-[11.5px] my-2">{error} <button className="manifest-retry" onClick={load}>Coba lagi</button></p>}
@@ -174,11 +217,12 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
         </label>
       </div>
 
-      <div className="awb-table-scroll" tabIndex={0} role="region" aria-label="Tabel AWB, dapat digeser horizontal">
-      <table className="awb-data-table w-full">
+      <PaginatedTable compact label="Tabel AWB, dapat digeser horizontal" page={safePage} totalPages={totalPages} onPageChange={setPage}
+        recordLabel="AWB" recordCount={grouped ? filtered.reduce((count, group) => count + group.items.length, 0) : filtered.length}
+        groupCount={grouped ? filtered.length : undefined}>
         <thead>
-          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Airlines</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th></tr> :
-          <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Pieces</th><th>Airlines</th><th>Origin</th><th>Destination</th><th>Status</th><th>Date Time (WIB)</th>{!readOnly && <th>Aksi</th>}</tr>}
+          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th></tr> :
+          <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Pieces</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Status</th><th>Waktu X-ray (WIB)</th>{!readOnly && <th>Aksi</th>}</tr>}
         </thead>
         <tbody>
           {grouped ? pageItems.map((group, i) => <tr key={group.items[0].id} className="cursor-pointer" onClick={() => onOpenDetail?.(group.items[0].id)}>
@@ -188,12 +232,14 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
               {group.hawbGroups[0].hawb || "—"}
             </button></td>
             <td>{group.hawbGroups[0].nomorAju.join(", ") || "—"}</td>
-            <td title={group.airlines === null ? "Manifest tidak tersedia" : undefined}>{group.airlines ?? "…"}</td>
+            <td>{group.items[0].clearance_types?.join(", ") || "—"}</td>
             <td title={group.origin === null ? "Manifest tidak tersedia" : undefined}>{group.origin ?? "…"}</td>
             <td>{warehouse === "bgd" ? "IDCGK" : group.destination || "—"}</td>
             <td>{group.scanned} / {group.status === "LOADING" ? "…" : group.expected ?? "tidak tersedia"}</td>
             <td><span className={`awb-status ${group.status === "COMPLETE" ? "text-ok" : group.status === "INCOMPLETE" ? "st-incomplete" : group.status === "OVER EXPECTED" ? "text-bad" : "st-waiting"}`}>{group.status}</span></td>
+            <td>{captureRange(group.items)}</td>
           </tr>) : pageItems.map((a, i) => {
+            const captured = captureTimestamp(a);
             const canDelete = a.status !== "PAIRED";
             const title = canDelete ? "Hapus permanen" : "Hapus permanen (force — paket terkait jadi tanpa AWB, tercatat di audit)";
             return (
@@ -203,11 +249,11 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
                 <td>{a.hawb_number ?? "—"}</td>
                 <td>{manifests[a.id]?.data?.nomor_aju || "—"}</td>
                 <td>{a.part != null ? `${a.part} / ${a.total ?? "—"}` : "—"}</td>
-                <td title={manifests[a.id]?.status === "unavailable" ? "Manifest tidak tersedia" : undefined}>{manifests[a.id] ? (manifests[a.id].data?.airlines_code ?? "—") : "…"}</td>
+                <td>{a.clearance_types?.join(", ") || "—"}</td>
                 <td title={manifests[a.id]?.status === "unavailable" ? "Manifest tidak tersedia" : undefined}>{manifests[a.id] ? (manifests[a.id].data?.origin ?? "—") : "…"}</td>
                 <td>{warehouse === "bgd" ? "IDCGK" : manifests[a.id] ? manifests[a.id].data?.destination || "—" : "…"}</td>
                 <td><span className={`awb-status ${statusColor[a.status] ?? ""}`}>{a.status === "PAIRED" ? "COMPLETE" : a.status}</span></td>
-                <td>{a.created_at && !Number.isNaN(new Date(a.created_at).getTime()) ? new Date(a.created_at).toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Jakarta" }) : "—"}</td>
+                <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
                 {!readOnly && <td>
                   <button
                     className="awb-row-delete"
@@ -222,61 +268,11 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
             );
           })}
           {filtered.length === 0 && (
-            <tr><td colSpan={grouped ? 9 : readOnly ? 10 : 11} className="muted text-center !py-10">Tidak ada data AWB yang cocok.</td></tr>
+            <tr><td colSpan={grouped || readOnly ? 10 : 11} className="muted text-center !py-10">Tidak ada data AWB yang cocok.</td></tr>
           )}
         </tbody>
-      </table>
-      </div>
-
-      {/* DataTables bottom bar: info kiri, pagination kanan */}
-      <div className="flex items-center justify-between flex-wrap gap-2 mt-3">
-        <span className="muted text-[11.5px]">
-          Menampilkan {firstEntry}–{lastEntry} dari {filtered.length} baris
-          {q && ` (difilter dari ${rows.length})`}
-        </span>
-        <div className="flex flex-wrap items-center gap-1">
-          <PageBtn label="First" disabled={safePage <= 1} onClick={() => goto(1)} />
-          <PageBtn label="Prev" disabled={safePage <= 1} onClick={() => goto(safePage - 1)} />
-          {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
-            <button
-              key={n}
-              className={`min-w-8 h-8 px-2 rounded-lg font-bold text-[12px] cursor-pointer border-2 transition-colors duration-200 ${
-                n === safePage
-                  ? "bg-[var(--cta)] border-[var(--text)] text-white shadow-[3px_3px_0_var(--text)]"
-                  : "bg-[var(--bg)] border-[var(--border)] text-muted hover:border-[var(--text)] hover:text-[var(--text)]"
-              }`}
-              onClick={() => goto(n)}
-            >
-              {n}
-            </button>
-          ))}
-          <PageBtn label="Next" disabled={safePage >= totalPages} onClick={() => goto(safePage + 1)} />
-          <PageBtn label="Last" disabled={safePage >= totalPages} onClick={() => goto(totalPages)} />
-        </div>
-      </div>
-      <p className="muted text-[11.5px] mt-2">{grouped ? "Klik baris untuk melihat detail dan foto X-ray." : "Klik baris untuk melihat detail + foto X-ray ukuran penuh."}</p>
+      </PaginatedTable>
     </div>
     </div>
-  );
-}
-
-function FilterSuggestion({ label, value, values, onChange, onFocus }) {
-  const [open, setOpen] = useState(false);
-  const suggestions = [...new Set(values.filter(Boolean))].sort().filter((item) => String(item).toLowerCase().includes(value.trim().toLowerCase()));
-  return <div className="awb-suggestion" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-    <label className="text-xs font-bold">{label}<input className="field mt-1" value={value} autoComplete="off" aria-expanded={open && suggestions.length > 0} onFocus={() => { setOpen(true); onFocus(); }} onChange={(event) => { onChange(event.target.value); setOpen(true); }} onKeyDown={(event) => { if (event.key === "Escape") setOpen(false); }} /></label>
-    {open && suggestions.length > 0 && <div className="awb-suggestion-list" aria-label={`Saran ${label}`}>{suggestions.map((item) => <button type="button" key={item} onClick={() => { onChange(item); setOpen(false); }}>{item}</button>)}</div>}
-  </div>;
-}
-
-function PageBtn({ label, disabled, onClick }) {
-  return (
-    <button
-      className="px-2.5 h-8 rounded-lg font-bold text-[12px] cursor-pointer bg-[var(--bg)] border-2 border-[var(--border)] text-muted transition-colors duration-200 hover:border-[var(--text)] hover:text-[var(--text)] disabled:opacity-40 disabled:cursor-not-allowed"
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {label}
-    </button>
   );
 }

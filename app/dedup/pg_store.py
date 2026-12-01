@@ -118,18 +118,38 @@ class PgVectorStore(IdentityStore):
 
     async def list_clearance_types(self):
         return [dict(row) for row in await self._run(
-            "SELECT mawb, hawb, clearance_type FROM cv.clearance_type WHERE warehouse=$1 ORDER BY mawb, hawb",
+            "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM cv.clearance_type WHERE warehouse=$1 ORDER BY hawb, mawb",
             current_warehouse(),
         )]
+
+    async def delete_clearance_type(self, mawb: str, hawb: str) -> bool:
+        return bool(await self.delete_clearance_types([(mawb, hawb)]))
+
+    async def delete_clearance_types(self, keys: list[tuple[str, str]]) -> int:
+        row = await self._runrow(
+            """WITH deleted AS (
+                   DELETE FROM cv.clearance_type AS entry
+                   USING unnest($2::text[], $3::text[]) AS selected(mawb, hawb)
+                   WHERE entry.warehouse=$1 AND entry.mawb=selected.mawb AND entry.hawb=selected.hawb
+                   RETURNING 1
+               )
+               SELECT count(*) FROM deleted""",
+            current_warehouse(), [mawb for mawb, _ in keys], [hawb for _, hawb in keys],
+        )
+        return row[0]
 
     async def import_clearance_types(self, rows):
         assert self._pool is not None
         warehouse = current_warehouse()
         async with self._pool.acquire() as conn, conn.transaction():
             await conn.executemany(
-                """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type)
-                   VALUES ($1, $2, $3, $4)
-                   ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET clearance_type=excluded.clearance_type""",
+                """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7)
+                   ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
+                       clearance_type=excluded.clearance_type,
+                       tglawb=COALESCE(excluded.tglawb, clearance_type.tglawb),
+                       nomor_aju=COALESCE(excluded.nomor_aju, clearance_type.nomor_aju),
+                       pjt_code=COALESCE(excluded.pjt_code, clearance_type.pjt_code)""",
                 [(warehouse, *row) for row in sorted(rows)],
             )
 
