@@ -1,0 +1,4 @@
+aiortc==1.17.0
+# DTLS compatibility verified by a local H.264 transport smoke test.
+cryptography==46.0.7
+pyOpenSSL==25.3.0
