@@ -79,7 +79,7 @@ def public_user(user: dict) -> dict:
     role = user.get("role")
     if role in ("bc", "label_print", "pjt_label_print", "admin"):
         result["role"] = "label_print" if role == "pjt_label_print" else role
-    if role == "pjt_label_print" and user.get("pjt_code"):
+    if role in ("operator", "pjt_label_print") and user.get("pjt_code"):
         result["pjt_code"] = user["pjt_code"]
     if user.get("menu_access") is not None:
         result["menu_access"] = user["menu_access"]

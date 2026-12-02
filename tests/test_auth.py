@@ -628,6 +628,19 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         assert client.post(f"{path}/delete-many", json={"items": [
             {"mawb": "M4", "hawb": "H4"}, {"mawb": "M5", "hawb": "H5"}, {"mawb": "M7", "hawb": "H7"},
         ]}).json() == {"deleted": 1}
+
+        assert asyncio.run(client.app.state.auth_store.update_user(
+            "cas@paratekno.com", "cas", "operator", True, None, "CAS",
+        ))
+        login("cas")
+        assert client.get("/api/auth/session").json()["user"]["pjt_code"] == "CAS"
+        assert client.post(f"{path}/import", files=workbook([("M10", "H10", "A")])).status_code == 200
+        own = next(row for row in client.get(path).json() if row["mawb"] == "M10")
+        assert own["pjt_code"] == "CAS"
+        assert client.post(f"{path}/import", files=workbook([("M5", "H5", "D")])).status_code == 409
+        assert client.post(f"{path}/import", files=workbook([
+            ("M11", None, "H11", None, "A", "PJT-B"),
+        ], full_header)).status_code == 400
     finally:
         asyncio.run(store.close())
 

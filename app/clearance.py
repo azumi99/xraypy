@@ -154,7 +154,8 @@ async def import_clearance_types(request: Request, file: UploadFile):
         raise HTTPException(400, str(exc)) from exc
     finally:
         await file.close()
-    code = _write_scope(request)
+    role = (identity(request) or {}).get("role", "operator")
+    code = request.state.label_pjt_code if role == "operator" else _write_scope(request)
     if code:
         try:
             if any(row[-1] and normalize_pjt_code(row[-1]) != code for row in rows):

@@ -22,9 +22,9 @@ class UserAccess(BaseModel):
 
     @model_validator(mode="after")
     def validate_pjt(self):
-        if self.role == "label_print":
-            if not self.pjt_code:
-                raise ValueError("Kode PJT wajib untuk akun Print Label")
+        if self.role == "label_print" and not self.pjt_code:
+            raise ValueError("Kode PJT wajib untuk akun Print Label")
+        if self.role in ("operator", "label_print") and self.pjt_code:
             self.pjt_code = normalize_pjt_code(self.pjt_code)
         else:
             self.pjt_code = None

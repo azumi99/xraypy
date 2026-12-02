@@ -36,7 +36,7 @@ export default function UsersTab() {
     setBusy(true);
     setError("");
     const { email, role, access, active, password, menu_access = null } = draft;
-    const pjt_code = role === "label_print" ? draft.pjt_code : undefined;
+    const pjt_code = role === "label_print" || role === "operator" ? draft.pjt_code || null : undefined;
     try {
       const response = await fetch(editing ? `/api/users/${encodeURIComponent(email)}` : "/api/users", {
         method: editing ? "PUT" : "POST",
@@ -81,10 +81,10 @@ export default function UsersTab() {
             onChange={(event) => setDraft({ ...draft, role: event.target.value, menu_access: null })}>
             {["operator", "bc", "label_print"].map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
           </select></label>
-          {draft.role === "label_print" && <label>Kode PJT
-            <select className="field mt-1" value={draft.pjt_code ?? ""} required
+          {(draft.role === "label_print" || draft.role === "operator") && <label>Kode PJT
+            <select className="field mt-1" value={draft.pjt_code ?? ""} required={draft.role === "label_print"}
               onChange={(event) => setDraft({ ...draft, pjt_code: event.target.value })}>
-              <option value="">Pilih kode PJT</option>
+              <option value="">{draft.role === "operator" ? "Tanpa kode PJT" : "Pilih kode PJT"}</option>
               {draft.pjt_code && !PJT_COMPANIES.some(([code]) => code === draft.pjt_code) &&
                 <option value={draft.pjt_code}>{draft.pjt_code} (kode akun saat ini)</option>}
               {PJT_COMPANIES.map(([code, company]) =>
