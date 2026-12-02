@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import ScanQueue from "./ScanQueue";
 
 function iceServers(header) {
   return (header?.split(/,(?=\s*<)/) ?? []).flatMap((link) => {
@@ -128,9 +129,13 @@ function MonitorView({ view, title }) {
   </section>;
 }
 
-export default function LiveMonitor() {
-  return <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-    <MonitorView view="top" title="Tampak Atas" />
-    <MonitorView view="side" title="Tampak Samping" />
+export default function LiveMonitor({ warehouse, onEvent, connected, waitingEventsAvailable }) {
+  return <div className="grid min-w-0 gap-5">
+    <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+      <MonitorView view="top" title="Tampak Atas" />
+      <MonitorView view="side" title="Tampak Samping" />
+    </div>
+    <ScanQueue warehouse={warehouse} onEvent={onEvent} connected={connected}
+      waitingEventsAvailable={waitingEventsAvailable} />
   </div>;
 }

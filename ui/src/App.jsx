@@ -322,7 +322,8 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
         <main className="p-4 sm:px-7 pb-7 w-full min-w-0">
           {activePath === "/no-access" && <p className="panel" role="status">Belum ada menu yang diberikan ke akun ini.</p>}
           {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} /></Suspense>}
-          {monitor && liveAccess && activePath === "/live" && <LiveMonitor key={user.access} />}
+          {monitor && liveAccess && activePath === "/live" && <LiveMonitor key={user.access} warehouse={user.access} onEvent={onEvent}
+            connected={connected} waitingEventsAvailable={waitingEventsAvailable} />}
           {!monitor && liveAccess && <div hidden={activePath !== "/live"}>
             <LiveTab key={user.access} warehouse={user.access} frames={frames} session={session}
               visible={activePath === "/live"} onSessionChange={refreshSession} onEvent={onEvent}
