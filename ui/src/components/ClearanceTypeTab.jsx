@@ -21,7 +21,7 @@ const pageSize = 20;
 const displayValue = (row, key) => key === "tglawb" ? formatTableDate(row[key]) : row[key];
 const rowKey = (row) => JSON.stringify([row.mawb, row.hawb]);
 
-export default function ClearanceTypeTab({ readOnly = false }) {
+export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate = !readOnly }) {
   const fileInput = useRef(null);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -29,7 +29,7 @@ export default function ClearanceTypeTab({ readOnly = false }) {
   const [notice, setNotice] = useState(null);
   const [filters, setFilters] = useState(initialFilters);
   const [appliedFilters, setAppliedFilters] = useState(initialFilters);
-  const [grouped, setGrouped] = useState(true);
+  const [grouped, setGrouped] = useState(false);
   const [expanded, setExpanded] = useState(new Set());
   const [selected, setSelected] = useState(new Set());
   const [page, setPage] = useState(1);
@@ -163,16 +163,18 @@ export default function ClearanceTypeTab({ readOnly = false }) {
     <section className="panel">
       <div className="awb-section-heading">
         <div><h3>Clearance Type</h3><p>{rows.length} data</p></div>
-        {!readOnly && <div className="flex flex-wrap items-center gap-3">
-          <input ref={fileInput} type="file" accept=".xlsx,.xls" className="hidden" onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) void upload(file);
-          }} />
-          <a className="btn-ghost" href="/api/clearance-types/template">Download Template</a>
-          <button type="button" className="btn-clay" disabled={busy} onClick={() => fileInput.current?.click()}>
-            {busy ? "Mengimpor…" : "Import Excel"}
-          </button>
+        {(canDownloadTemplate || !readOnly) && <div className="flex flex-wrap items-center gap-3">
+          {canDownloadTemplate && <a className="btn-ghost" href="/api/clearance-types/template">Download Template</a>}
+          {!readOnly && <>
+            <input ref={fileInput} type="file" accept=".xlsx,.xls" className="hidden" onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void upload(file);
+            }} />
+            <button type="button" className="btn-clay" disabled={busy} onClick={() => fileInput.current?.click()}>
+              {busy ? "Mengimpor…" : "Import Excel"}
+            </button>
+          </>}
         </div>}
       </div>
     </section>

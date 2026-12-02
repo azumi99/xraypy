@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import api from "../api";
+import { PJT_COMPANIES } from "../pjtCompanies";
 import { grantableMenus, menusForRole, menusForUser } from "../navigation";
 import Badge from "./Badge";
 
@@ -80,9 +81,16 @@ export default function UsersTab() {
             onChange={(event) => setDraft({ ...draft, role: event.target.value, menu_access: null })}>
             {["operator", "bc", "label_print"].map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
           </select></label>
-          {draft.role === "label_print" && <label>Kode PJT<input className="field mt-1"
-            value={draft.pjt_code ?? ""} required maxLength={40}
-            onChange={(event) => setDraft({ ...draft, pjt_code: event.target.value.toUpperCase() })} /></label>}
+          {draft.role === "label_print" && <label>Kode PJT
+            <select className="field mt-1" value={draft.pjt_code ?? ""} required
+              onChange={(event) => setDraft({ ...draft, pjt_code: event.target.value })}>
+              <option value="">Pilih kode PJT</option>
+              {draft.pjt_code && !PJT_COMPANIES.some(([code]) => code === draft.pjt_code) &&
+                <option value={draft.pjt_code}>{draft.pjt_code} (kode akun saat ini)</option>}
+              {PJT_COMPANIES.map(([code, company]) =>
+                <option key={code} value={code}>{code} · {company}</option>)}
+            </select>
+          </label>}
         </div>
         <fieldset className="grid gap-2">
           <legend className="mb-2 font-bold">Akses Menu</legend>

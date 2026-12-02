@@ -614,8 +614,20 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         }).status_code == 200
         assert client.get("/cas/clearance-type", follow_redirects=False).status_code == 200
         assert [row["mawb"] for row in client.get(path).json()] == ["M4"]
-        assert client.post(f"{path}/delete-many", json={"items": [{"mawb": "M4", "hawb": "H4"}]}).status_code == 403
-        assert client.post(f"{path}/import", files=workbook([("M1", "H1", "D")])).status_code == 403
+        assert client.get(f"{path}/template").status_code == 200
+        assert client.post(f"{path}/import", files=workbook([("M8", "H8", "D")])).status_code == 200
+        assert all(row["pjt_code"] == "PJT-A" for row in client.get(path).json())
+        assert client.post(f"{path}/import", files=workbook([
+            ("M9", "H9", "D"), ("M5", "H5", "D"),
+        ])).status_code == 409
+        assert client.post(f"{path}/import", files=workbook([
+            ("M9", None, "H9", None, "D", "PJT-B"),
+        ], full_header)).status_code == 400
+        assert [row["mawb"] for row in client.get(path).json()] == ["M4", "M8"]
+        assert client.post(f"{path}/delete", json={"mawb": "M5", "hawb": "H5"}).status_code == 404
+        assert client.post(f"{path}/delete-many", json={"items": [
+            {"mawb": "M4", "hawb": "H4"}, {"mawb": "M5", "hawb": "H5"}, {"mawb": "M7", "hawb": "H7"},
+        ]}).json() == {"deleted": 1}
     finally:
         asyncio.run(store.close())
 

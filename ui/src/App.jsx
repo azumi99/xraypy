@@ -339,7 +339,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
           {activePath === "/labels" && (showingPrintGuide
             ? <PrintLabelGuide labelsPath={labelsPath} />
             : <LabelsTab printOnly={printOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
-          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} readOnly={printOnly || readOnly} />}
+          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} readOnly={readOnly || (printOnly && !user.pjt_code)} canDownloadTemplate={!readOnly} />}
           {admin && activePath === "/users" && <UsersTab />}
           {activePath === "/settings" && <SettingsTab warehouse={user.access} />}
           {awbDetailId && (

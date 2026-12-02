@@ -420,36 +420,40 @@ class SqliteStore(IdentityStore):
 
         return await asyncio.to_thread(lookup)
 
-    async def delete_clearance_type(self, mawb: str, hawb: str) -> bool:
-        return bool(await self.delete_clearance_types([(mawb, hawb)]))
+    async def delete_clearance_type(self, mawb: str, hawb: str, *, pjt_code: str | None = None) -> bool:
+        return bool(await self.delete_clearance_types([(mawb, hawb)], pjt_code=pjt_code))
 
-    async def delete_clearance_types(self, keys: list[tuple[str, str]]) -> int:
+    async def delete_clearance_types(self, keys: list[tuple[str, str]], *, pjt_code: str | None = None) -> int:
         def run():
             warehouse = current_warehouse()
             with self._lock, self._connect() as conn:
                 return conn.executemany(
-                    "DELETE FROM clearance_type WHERE warehouse=? AND mawb=? AND hawb=?",
-                    ((warehouse, mawb, hawb) for mawb, hawb in keys),
+                    "DELETE FROM clearance_type WHERE warehouse=? AND mawb=? AND hawb=? AND (? IS NULL OR pjt_code=?)",
+                    ((warehouse, mawb, hawb, pjt_code, pjt_code) for mawb, hawb in keys),
                 ).rowcount
 
         return await asyncio.to_thread(run)
 
-    async def import_clearance_types(self, rows):
+    async def import_clearance_types(self, rows, *, pjt_code: str | None = None):
         def run():
             warehouse = current_warehouse()
             with self._lock:
                 conn = self._connect()
                 with conn:
-                    conn.executemany(
+                    saved = conn.executemany(
                         """INSERT INTO clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
                            VALUES (?, ?, ?, ?, ?, ?, ?)
                            ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
                                clearance_type=excluded.clearance_type,
                                tglawb=COALESCE(excluded.tglawb, clearance_type.tglawb),
                                nomor_aju=COALESCE(excluded.nomor_aju, clearance_type.nomor_aju),
-                               pjt_code=COALESCE(excluded.pjt_code, clearance_type.pjt_code)""",
-                        [(warehouse, *row) for row in rows],
+                               pjt_code=COALESCE(excluded.pjt_code, clearance_type.pjt_code)
+                           WHERE ? IS NULL OR clearance_type.pjt_code=?""",
+                        [(warehouse, *row, pjt_code, pjt_code) for row in rows],
                     )
+                    if pjt_code is not None and saved.rowcount != len(rows):
+                        raise ValueError("Impor dibatalkan. Ada data Clearance Type di luar kode PJT akun.")
+
         await asyncio.to_thread(run)
 
     async def list_labels(self, pjt_code=None):

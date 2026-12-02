@@ -131,36 +131,42 @@ class PgVectorStore(IdentityStore):
             current_warehouse(), hawbs,
         )
 
-    async def delete_clearance_type(self, mawb: str, hawb: str) -> bool:
-        return bool(await self.delete_clearance_types([(mawb, hawb)]))
+    async def delete_clearance_type(self, mawb: str, hawb: str, *, pjt_code: str | None = None) -> bool:
+        return bool(await self.delete_clearance_types([(mawb, hawb)], pjt_code=pjt_code))
 
-    async def delete_clearance_types(self, keys: list[tuple[str, str]]) -> int:
+    async def delete_clearance_types(self, keys: list[tuple[str, str]], *, pjt_code: str | None = None) -> int:
         row = await self._runrow(
             """WITH deleted AS (
                    DELETE FROM cv.clearance_type AS entry
                    USING unnest($2::text[], $3::text[]) AS selected(mawb, hawb)
                    WHERE entry.warehouse=$1 AND entry.mawb=selected.mawb AND entry.hawb=selected.hawb
+                     AND ($4::text IS NULL OR entry.pjt_code=$4)
                    RETURNING 1
                )
                SELECT count(*) FROM deleted""",
-            current_warehouse(), [mawb for mawb, _ in keys], [hawb for _, hawb in keys],
+            current_warehouse(), [mawb for mawb, _ in keys], [hawb for _, hawb in keys], pjt_code,
         )
         return row[0]
 
-    async def import_clearance_types(self, rows):
+    async def import_clearance_types(self, rows, *, pjt_code: str | None = None):
         assert self._pool is not None
         warehouse = current_warehouse()
         async with self._pool.acquire() as conn, conn.transaction():
-            await conn.executemany(
-                """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
+            query = """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
                    VALUES ($1, $2, $3, $4, $5, $6, $7)
                    ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
                        clearance_type=excluded.clearance_type,
                        tglawb=COALESCE(excluded.tglawb, clearance_type.tglawb),
                        nomor_aju=COALESCE(excluded.nomor_aju, clearance_type.nomor_aju),
-                       pjt_code=COALESCE(excluded.pjt_code, clearance_type.pjt_code)""",
-                [(warehouse, *row) for row in sorted(rows)],
-            )
+                       pjt_code=COALESCE(excluded.pjt_code, clearance_type.pjt_code)
+                   WHERE $8::text IS NULL OR clearance_type.pjt_code=$8"""
+            values = [(warehouse, *row, pjt_code) for row in sorted(rows)]
+            if pjt_code is None:
+                await conn.executemany(query, values)
+            else:
+                saved = await conn.fetchmany(query + " RETURNING 1", values)
+                if len(saved) != len(rows):
+                    raise ValueError("Impor dibatalkan. Ada data Clearance Type di luar kode PJT akun.")
 
     async def list_labels(self, pjt_code=None):
         if pjt_code is not None:

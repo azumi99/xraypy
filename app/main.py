@@ -210,8 +210,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if user and user.get("role") == "label_print":
                 if not path.startswith("/api/auth/") and not (
                     granted_read_allowed(path, request.method, user)
-                    or (request.method in ("GET", "HEAD") and path in ("/api/labels", "/api/labels/template", "/api/clearance-types"))
-                    or (request.method == "POST" and path in ("/api/labels/import", "/api/labels/delete-many")
+                    or (request.method in ("GET", "HEAD") and path in ("/api/labels", "/api/labels/template", "/api/clearance-types", "/api/clearance-types/template"))
+                    or (request.method == "POST" and path in ("/api/labels/import", "/api/labels/delete-many",
+                        "/api/clearance-types/import", "/api/clearance-types/delete", "/api/clearance-types/delete-many")
                         and request.state.label_pjt_code)
                 ):
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
