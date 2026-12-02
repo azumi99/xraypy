@@ -33,6 +33,8 @@ async def stop_session(request: Request, _: None = Depends(require_operator)) ->
 @router.get("/session/state")
 async def session_state(request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
     p = live_resources(request.app).pipeline
+    if p is None:
+        return {"running": False, "batch_id": None, "parcel_count": 0, "mode": "monitor", "pending_reviews": 0, "overlays": []}
     try:
         pending = len(await request.app.state.store.pending_reviews())
     except Exception:  # noqa: BLE001 — store down: badge saja yang kosong
@@ -70,9 +72,10 @@ async def health(request: Request) -> dict[str, Any]:
         await store.last_idx("__health__")
     except Exception:  # noqa: BLE001
         db_ok = False
+    worker = request.app.state.worker
     return {
         "ok": db_ok,
-        "model": request.app.state.worker.model_name,
-        "model_version": request.app.state.worker.model_version,
-        "dim": request.app.state.worker.dim,
+        "model": getattr(worker, "model_name", None),
+        "model_version": getattr(worker, "model_version", None),
+        "dim": getattr(worker, "dim", None),
     }

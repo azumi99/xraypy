@@ -11,9 +11,9 @@ from .warehouse import current_warehouse
 
 @dataclass
 class LiveResources:
-    source_mgr: SourceManager
+    source_mgr: SourceManager | None
     bus: EventBus
-    pipeline: Pipeline
+    pipeline: Pipeline | None
 
 
 def site_control_lock(app):
@@ -33,6 +33,8 @@ def live_resources(app, warehouse: str | None = None) -> LiveResources:
     if access not in runtimes:
         if access == "bgd":
             runtimes[access] = LiveResources(app.state.source_mgr, app.state.bus, app.state.pipeline)
+        elif app.state.settings.live_mirror.mode == "monitor":
+            runtimes[access] = LiveResources(None, EventBus(), None)
         else:
             source_mgr = SourceManager(app.state.settings)
             bus = EventBus()

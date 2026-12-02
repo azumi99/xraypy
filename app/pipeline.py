@@ -193,6 +193,7 @@ class Pipeline:
         bus: EventBus,
         source,
     ) -> None:
+        self._live_publisher = None
         self._settings = settings
         self._dedup = dedup
         self._bus = bus
@@ -260,6 +261,15 @@ class Pipeline:
         self._loop = asyncio.get_running_loop()
         self._sources.start()
         self._task = asyncio.create_task(self._run_loop(), name="pipeline-loop")
+        if self._settings.live_mirror.mode == "publish":
+            from .live_publisher import LivePublisher
+
+            self._live_publisher = LivePublisher(self._settings.live_mirror, current_warehouse(), self)
+            try:
+                self._live_publisher.start()
+            except Exception:
+                logger.exception("Live Monitor publisher could not start; local capture continues")
+
         await self._bus.publish(
             "session.started", {"batch_id": batch_id, "last_idx": last, "mode": self._settings.pipeline_mode}
         )
@@ -270,6 +280,9 @@ class Pipeline:
         if not self.session.running:
             return {"stopped": False}
         self.session.running = False
+        if self._live_publisher is not None:
+            await asyncio.to_thread(self._live_publisher.close)
+            self._live_publisher = None
         if self._task is not None:
             self._task.cancel()
             try:

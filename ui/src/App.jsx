@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import api from "./api";
 import { useStream } from "./hooks/useStream";
 import LiveTab from "./components/LiveTab";
+import LiveMonitor from "./components/LiveMonitor";
 import AwbTab from "./components/AwbTab";
 import MatrixTab from "./components/MatrixTab";
 import { BoxIcon } from "./icons";
@@ -221,6 +222,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
     catch { return "dark"; }
   });
   const liveAccess = menus.some((menu) => menu.path === "/live");
+  const monitor = user.live_monitor === true;
   const streamAccess = menus.some((menu) => ["/live", "/dashboard", "/awb", "/matrix"].includes(menu.path));
   const { frames, connected, waitingEventsAvailable, onEvent } = useStream(streamAccess);
 
@@ -270,7 +272,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
               onClick={() => { setMenuOpen(false); navigate(t.path); }}
             >
               {t.icon}
-              <span className="lbl">{t.label}</span>
+              <span className="lbl">{monitor && t.path === "/live" ? "Live Monitor" : t.label}</span>
             </button>
           ))}
         </nav>
@@ -282,7 +284,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
             <button type="button" className="sidebar-logout" onClick={onLogout} disabled={logoutPending}>{logoutPending ? "Memuat..." : "Logout"}</button>
             {logoutError && <p role="alert" className="text-sm text-red-400">{logoutError}</p>}
           </div>
-          {streamAccess && <div className="sidebar-status">
+          {streamAccess && !(monitor && activePath === "/live") && <div className="sidebar-status">
             <div className="sidebar-status-row"><span>Koneksi</span><strong className={connected ? "sidebar-connected" : ""}><span className="sidebar-status-dot" />{connected ? "Terhubung" : "Terputus"}</strong></div>
             <div className="sidebar-status-row"><span>Sesi</span><strong>{session?.running ? "Aktif" : "Tidak aktif"}</strong></div>
             <div className="sidebar-session-info">{session?.batch_id ?? "Belum ada sesi"} · {session?.parcel_count ?? 0} paket</div>
@@ -311,7 +313,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
               <>
                 <div className="text-muted text-xs font-bold uppercase tracking-[0.08em]">Xray Cargo</div>
                 <h2 className="m-0 text-[21px] font-extrabold tracking-tight">
-                  {showingPrintGuide ? "Panduan Cetak Label" : PAGE_TITLES[activePath] ?? 'Xray Cargo'}
+                  {monitor && activePath === "/live" ? "Live Monitor" : showingPrintGuide ? "Panduan Cetak Label" : PAGE_TITLES[activePath] ?? 'Xray Cargo'}
                 </h2>
               </>
             )}
@@ -320,7 +322,8 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
         <main className="p-4 sm:px-7 pb-7 w-full min-w-0">
           {activePath === "/no-access" && <p className="panel" role="status">Belum ada menu yang diberikan ke akun ini.</p>}
           {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} /></Suspense>}
-          {liveAccess && <div hidden={activePath !== "/live"}>
+          {monitor && liveAccess && activePath === "/live" && <LiveMonitor key={user.access} />}
+          {!monitor && liveAccess && <div hidden={activePath !== "/live"}>
             <LiveTab key={user.access} warehouse={user.access} frames={frames} session={session}
               visible={activePath === "/live"} onSessionChange={refreshSession} onEvent={onEvent}
               connected={connected} waitingEventsAvailable={waitingEventsAvailable} />

@@ -33,6 +33,9 @@ FRAME_INTERVAL_S = 1 / 10  # max 10 fps to the browser
 @router.websocket("/ws/push/{view}")
 async def push_screen(ws: WebSocket, view: str) -> None:
     """Browser getDisplayMedia pushes JPEG frames here (binary messages)."""
+    if ws.app.state.settings.live_mirror.mode == "monitor":
+        await ws.close(code=1008)
+        return
     user = await require_operator_ws(ws)
     if not user:
         return

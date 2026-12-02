@@ -73,9 +73,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not settings.bootstrap_password:
             raise RuntimeError("CV_BOOTSTRAP_PASSWORD is required for initial user provisioning")
         # 1. embedder (refuses to start on failure, per spec)
-        embedder = create_embedder(settings.embedding)
-        worker = EmbeddingWorker(embedder, settings.embedding)
-        worker.start()
+        monitor = settings.live_mirror.mode == "monitor"
+        worker = None
+        if not monitor:
+            embedder = create_embedder(settings.embedding)
+            worker = EmbeddingWorker(embedder, settings.embedding)
+            worker.start()
         # 2. identity store
         store: IdentityStore = make_store(settings)
         await store.initialize()
@@ -85,10 +88,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.auth_store = auth_store
         # 3. services
         bus = EventBus()
-        dedup = DedupService(settings, worker, store)
+        dedup = None if monitor else DedupService(settings, worker, store)
         awb = AwbService(settings, store)
-        source_mgr = SourceManager(settings)
-        pipeline = Pipeline(settings, dedup, bus, source_mgr)
+        source_mgr = None if monitor else SourceManager(settings)
+        pipeline = None if monitor else Pipeline(settings, dedup, bus, source_mgr)
         app.state.source_mgr = source_mgr
         # app state
         app.state.settings = settings
@@ -102,7 +105,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .photo_sync import PhotoSync
         photo_sync = PhotoSync(settings, store)
         app.state.photo_sync = photo_sync
-        dedup.photo_sync = photo_sync
+        if dedup is not None:
+            dedup.photo_sync = photo_sync
         async def supervise_photo_sync():
             while True:
                 try:
@@ -131,7 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )) if isinstance(store, PgVectorStore) else None)
         logger.info(
             "cv-service ready (model=%s store=%s mode=%s)",
-            embedder.name,
+            embedder.name if worker is not None else "live-monitor",
             settings.dedup.store,
             settings.pipeline_mode,
         )
@@ -144,14 +148,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for access, runtime in getattr(app.state, "warehouse_runtimes", {}).items():
             token = warehouse_context.set(access)
             try:
-                await runtime.pipeline.stop_session()
-                runtime.source_mgr.close()
+                if runtime.pipeline is not None:
+                    await runtime.pipeline.stop_session()
+                    runtime.source_mgr.close()
             finally:
                 warehouse_context.reset(token)
-        if "bgd" not in getattr(app.state, "warehouse_runtimes", {}):
+        if pipeline is not None and "bgd" not in getattr(app.state, "warehouse_runtimes", {}):
             await pipeline.stop_session()
             source_mgr.close()
-        worker.stop()
+        if worker is not None:
+            worker.stop()
         auth_store.close()
         await store.close()
 
@@ -169,6 +175,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.middleware("http")
     async def protect(request: Request, call_next):
         path = request.url.path
+        monitor = settings.live_mirror.mode == "monitor"
+        if path.startswith("/api/live-monitor/publish/"):
+            return await call_next(request)
         if path == "/api/sync/photos" and request.method in ("GET", "PUT"):
             from .photo_receiver import MAX_BYTES, _site
             try:
@@ -190,6 +199,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.state.label_pjt_code = session_user.get("pjt_code") if session_user else None
             if path not in ("/api/auth/login", "/api/auth/web-login", "/api/auth/captcha", "/api/auth/session", "/api/auth/logout") and not user:
                 return JSONResponse({"detail": "authentication required"}, status_code=401)
+            if monitor and (path in ("/api/session/start", "/api/session/stop", "/api/sources")
+                            or path.startswith("/api/dedup/")):
+                return JSONResponse({"detail": "Capture disabled in Live Monitor mode"}, status_code=403)
+            if monitor and user:
+                user["live_monitor"] = True
             if user and user.get("role") == "admin":
                 if not (path.startswith("/api/auth/") or path == "/api/users" or path.startswith("/api/users/")):
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
@@ -312,7 +326,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     from .daily_report import router as daily_report_router
     from .users import router as users_router
+    from .live_monitor import router as live_monitor_router
     app.include_router(users_router, prefix="/api")
+    app.include_router(live_monitor_router, prefix="/api")
     app.include_router(daily_report_router, prefix="/api")
     app.include_router(awb_router, prefix="/api")
     from .settings_router import router as settings_router

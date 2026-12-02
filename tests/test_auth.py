@@ -682,3 +682,99 @@ def test_daily_report_and_export_use_authenticated_warehouse(client, monkeypatch
     assert workbook.active["L7"].value.date().isoformat() == "2026-12-02"
     workbook.close()
     assert client.get("/api/daily-report", params={"capture_from": "2026-12-02", "capture_to": "2026-12-01"}).status_code == 422
+
+
+def test_live_monitor_signaling_and_capture_isolation(client, monkeypatch):
+    from uuid import uuid4
+
+    import httpx
+    from pydantic import SecretStr
+
+    from app import live_monitor
+
+    config = client.app.state.settings.live_mirror
+    config.mode = "monitor"
+    config.cas_token = SecretStr("p" * 40)
+    config.bgd_token = SecretStr("b" * 40)
+    resource = uuid4()
+    upstream_calls = []
+
+    class MediaClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def request(self, method, url, *, headers, content):
+            upstream_calls.append((method, url, content))
+            if method == "POST":
+                path = url.removeprefix(live_monitor.MEDIA_MTX)
+                return httpx.Response(201, headers={"Location": f"{path}/{resource}"}, content=b"answer")
+            return httpx.Response(204)
+
+    monkeypatch.setattr(live_monitor.httpx, "AsyncClient", MediaClient)
+    prefix = "/api/live-monitor"
+    assert client.post(f"{prefix}/watch/top", content=b"offer").status_code == 401
+    token = {"Authorization": f"Bearer {'p' * 40}"}
+    assert client.post(f"{prefix}/publish/bgd/top", headers=token).status_code == 401
+    published = client.post(f"{prefix}/publish/cas/top", headers=token, content=b"offer")
+    assert published.status_code == 201
+    session = published.headers["location"]
+    assert client.patch(session, headers=token, content=b"candidate").status_code == 204
+    assert client.delete(session.replace("/top/", "/side/"), headers=token).status_code == 404
+    assert upstream_calls[:2] == [
+        ("POST", "http://127.0.0.1:8889/cas/top/whip", b"offer"),
+        ("PATCH", f"http://127.0.0.1:8889/cas/top/whip/{resource}", b"candidate"),
+    ]
+
+    assert client.post("/api/auth/web-login", json={"email": "cas@paratekno.com", "password": "admin123"}).status_code == 200
+    assert client.get("/api/auth/session").json()["user"]["live_monitor"] is True
+    for path in ("/api/session/start", "/api/session/stop", "/api/sources", "/api/dedup/1/resolve"):
+        assert client.post(path).status_code == 403
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/push/top"):
+            pytest.fail("monitor accepted capture frames")
+
+    watched = client.post(f"{prefix}/watch/side?warehouse=bgd", content=b"offer")
+    assert watched.status_code == 201
+    assert client.delete(watched.headers["location"]).status_code == 204
+    assert upstream_calls[-2:] == [
+        ("POST", "http://127.0.0.1:8889/cas/side/whep", b"offer"),
+        ("DELETE", f"http://127.0.0.1:8889/cas/side/whep/{resource}", b""),
+    ]
+
+
+def test_monitor_lifespan_does_not_initialize_capture_or_embedder(tmp_path, monkeypatch):
+    import importlib
+    from contextlib import asynccontextmanager
+
+    main = importlib.import_module("app.main")
+
+    @asynccontextmanager
+    async def noop(*args):
+        yield
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Live Monitor must not initialize capture or inference")
+
+    monkeypatch.setattr(main, "manifest_tunnels", noop)
+    monkeypatch.setattr(main, "db_tunnel", noop)
+    for name in ("create_embedder", "EmbeddingWorker", "SourceManager", "Pipeline"):
+        monkeypatch.setattr(main, name, unexpected)
+    settings = Settings(
+        _env_file=None, jwt_secret="a" * 32, bootstrap_password="admin123",
+        sqlite_path=str(tmp_path / "monitor.sqlite"), crop_dir=tmp_path / "crops",
+        xray_machine_dir=tmp_path / "devices", dedup=DedupConfig(store="sqlite"),
+        live_mirror={"mode": "monitor"},
+    )
+
+    with TestClient(main.create_app(settings), base_url="https://testserver") as monitor:
+        for site in ("cas", "bgd"):
+            credentials = {"email": f"{site}@paratekno.com", "password": "admin123"}
+            assert monitor.post("/api/auth/web-login", json=credentials).status_code == 200
+            assert monitor.get("/api/session/state").json()["mode"] == "monitor"
+            assert monitor.get("/api/health").json()["model"] is None

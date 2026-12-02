@@ -40,6 +40,8 @@ def page_allowed(path, menus):
 
 def api_allowed(path, method, menus):
     allowed = set(menus)
+    if path.startswith("/api/live-monitor/watch/"):
+        return "/live" in allowed
     if path.startswith("/api/auth/"):
         return True
     if path.startswith(("/api/labels/", "/api/clearance-types/", "/api/settings/")) or path in (

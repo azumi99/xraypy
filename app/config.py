@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import SecretStr, BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -197,6 +197,17 @@ class XrayMachineConfig(BaseModel):
     entry_speed_view: str = Field("12.5 km/h", min_length=1, max_length=128)
 
 
+class LiveMirrorConfig(BaseModel):
+    mode: Literal["off", "publish", "monitor"] = "off"
+    publish_url: str = ""
+    bgd_token: SecretStr | None = None
+    cas_token: SecretStr | None = None
+
+    def token_for(self, warehouse: str) -> str:
+        token = {"bgd": self.bgd_token, "cas": self.cas_token}.get(warehouse)
+        return token.get_secret_value() if token else ""
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="CV_",
@@ -205,6 +216,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    live_mirror: LiveMirrorConfig = Field(default_factory=LiveMirrorConfig)
 
     database_url: str = "postgresql://ilhambintang@localhost:5432/object_cv"
     # only used when dedup.store=sqlite (dev/test fallback)

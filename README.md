@@ -182,3 +182,29 @@ vektor lintas model tidak pernah dicampur.
 5. pgvector wajib untuk jalur utama; `CV_DEDUP__STORE=sqlite` tersedia untuk
    dev kecil tanpa Postgres (idx memakai lock proses, bukan advisory lock —
    single instance saja).
+
+### WebRTC Live Monitor
+
+The operational host owns capture, AWB pairing and photo sync. In `publish` mode
+each running scan session sends its annotated top and side previews to the VM
+as H.264 video at 720p, 10 fps. The publisher needs PyGObject with GStreamer
+1.20+ in the backend Python environment, plus the `x264enc`, `rtph264pay` and
+`whipsink` plugins. Check each with `gst-inspect-1.0`. A missing encoder or a
+disconnected media server only affects the preview.
+
+- Operational host: set `CV_LIVE_MIRROR__MODE=publish`,
+  `CV_LIVE_MIRROR__PUBLISH_URL=https://xray.paratekno.com` and the token for its
+  warehouse. Configure a different token per warehouse.
+- VM: run MediaMTX with [mediamtx.yml](tools/live-monitor/mediamtx.yml) and set
+  `CV_LIVE_MIRROR__MODE=monitor` plus the matching publish tokens in the existing
+  backend environment. The backend does not start a capture pipeline or model
+  in this mode. Its `/live` route shows Live Monitor for accounts with Xray access.
+- Keep MediaMTX signaling on loopback port 8889 and expose the existing
+  HTTPS app routes. Forward TCP and UDP 8189 to MediaMTX and ensure the host
+  in `webrtcAdditionalHosts` resolves directly to that address. If a network
+  blocks direct media, configure a TURN server in MediaMTX. Publish and playback
+  signaling is authenticated by FastAPI.
+- Verify both video panes and their bounding boxes with a real scan session.
+  Disconnect the capture host from the VM and confirm local capture continues
+  while the monitor becomes offline. Restore connectivity and confirm both
+  panes resume.
