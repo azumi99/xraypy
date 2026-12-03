@@ -183,30 +183,24 @@ vektor lintas model tidak pernah dicampur.
    dev kecil tanpa Postgres (idx memakai lock proses, bukan advisory lock —
    single instance saja).
 
-### WebRTC Live Monitor
+### WebSocket Live Monitor
 
-The operational host owns capture, AWB pairing and photo sync. In `publish` mode
-each running scan session sends its annotated top and side previews to the VM
-as H.264 video at 720p, 10 fps. On Windows, install the optional publisher into
-the existing Python 3.11+ backend environment with
-`.\.venv\Scripts\python.exe -m pip install -r requirements-webrtc.txt`.
-On other platforms the publisher uses PyGObject with GStreamer 1.20+ and
-the `x264enc`, `rtph264pay` and `whipsink` plugins. A missing dependency or
-a disconnected media server only affects the preview.
+The operational host owns capture, AWB pairing and photo sync. In `publish` mode,
+a running scan session sends its annotated top and side previews to the VM as
+JPEG frames over secure WebSocket, up to 720p and 10 fps per view. The VM keeps
+the latest frame for each warehouse and view in memory.
 
+- Install the backend dependencies on the operational host. For an existing
+  Windows deployment, update the publisher dependency with
+  `.\.venv\Scripts\python.exe -m pip install "websockets>=14,<18"`.
 - Operational host: set `CV_LIVE_MIRROR__MODE=publish`,
-  `CV_LIVE_MIRROR__PUBLISH_URL=https://xray.paratekno.com` and the token for its
-  warehouse. Configure a different token per warehouse.
-- VM: run MediaMTX with [mediamtx.yml](tools/live-monitor/mediamtx.yml) and set
-  `CV_LIVE_MIRROR__MODE=monitor` plus the matching publish tokens in the existing
-  backend environment. The backend does not start a capture pipeline or model
-  in this mode. Its `/live` route shows Live Monitor for accounts with Xray access.
-- Keep MediaMTX signaling on loopback port 8889 and expose the existing
-  HTTPS app routes. Forward TCP and UDP 8189 to MediaMTX and ensure the host
-  in `webrtcAdditionalHosts` resolves directly to that address. If a network
-  blocks direct media, configure a TURN server in MediaMTX. Publish and playback
-  signaling is authenticated by FastAPI.
-- Verify both video panes and their bounding boxes with a real scan session.
-  Disconnect the capture host from the VM and confirm local capture continues
-  while the monitor becomes offline. Restore connectivity and confirm both
-  panes resume.
+  `CV_LIVE_MIRROR__PUBLISH_URL=https://xray.paratekno.com`, and the token for
+  the host warehouse (`CV_LIVE_MIRROR__CAS_TOKEN` or
+  `CV_LIVE_MIRROR__BGD_TOKEN`). Use separate tokens for CAS and BGD.
+- VM: set `CV_LIVE_MIRROR__MODE=monitor` and the matching tokens. The HTTPS
+  reverse proxy must forward WebSocket upgrades under
+  `/api/live-monitor/frames/` to the backend on the existing port 443.
+  Accounts with Xray access can open `/live` for their warehouse.
+- Restart the host backend, then start a scan session. The publisher connects
+  after an annotated frame arrives. Verify both panes and their bounding boxes
+  in the VM monitor.

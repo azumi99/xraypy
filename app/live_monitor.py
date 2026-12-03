@@ -1,20 +1,117 @@
-"""Authenticated WHIP/WHEP signaling proxy. Media stays in MediaMTX."""
+"""Authenticated live preview transport and WHIP/WHEP signaling."""
 
+import asyncio
 import hmac
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 
 from .menu_access import allowed_menus
-from .security import current_session_user, session_claims
+from .security import current_session_user, same_origin, session_claims
 
 router = APIRouter(prefix="/live-monitor")
 MEDIA_MTX = "http://127.0.0.1:8889"
 View = Literal["top", "side"]
 Warehouse = Literal["cas", "bgd"]
+MAX_FRAME_BYTES = 512 * 1024
+FRAME_EXPIRY = 3
+
+
+class Preview:
+    def __init__(self):
+        self.frame = b""
+        self.received_at = 0.0
+        self.changed = asyncio.Event()
+
+    def update(self, frame: bytes):
+        self.frame = frame
+        self.received_at = asyncio.get_running_loop().time()
+        self.changed.set()
+        self.changed = asyncio.Event()
+
+
+def _preview(ws, warehouse, view):
+    state = ws.app.state
+    if not hasattr(state, "live_previews"):
+        state.live_previews = {}
+    key = (warehouse, view)
+    if key not in state.live_previews:
+        state.live_previews[key] = Preview()
+    return state.live_previews[key]
+
+
+def _publisher_authorized(connection, warehouse):
+    token = connection.app.state.settings.live_mirror.token_for(warehouse)
+    supplied = connection.headers.get("authorization", "")
+    return len(token) >= 32 and hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode())
+
+
+@router.websocket("/frames/publish/{warehouse}/{view}")
+async def publish_frames(ws: WebSocket, warehouse: Warehouse, view: View):
+    if ws.app.state.settings.live_mirror.mode != "monitor" or not _publisher_authorized(ws, warehouse):
+        await ws.close(code=1008)
+        return
+    preview = _preview(ws, warehouse, view)
+    await ws.accept()
+    last_frame = None
+    try:
+        while True:
+            frame = await asyncio.wait_for(ws.receive_bytes(), 10)
+            if len(frame) > MAX_FRAME_BYTES or not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
+                await ws.close(code=1003)
+                return
+            preview.update(frame)
+            last_frame = frame
+            await ws.send_text("ok")
+    except WebSocketDisconnect:
+        pass
+    except TimeoutError:
+        await ws.close(code=1001)
+    finally:
+        if last_frame is not None and preview.frame is last_frame:
+            preview.update(b"")
+
+
+@router.websocket("/frames/watch/{view}")
+async def watch_frames(ws: WebSocket, view: View):
+    config = ws.app.state.settings.live_mirror
+    user = await current_session_user(ws, session_claims(ws)) if config.mode == "monitor" and same_origin(ws) else None
+    if not user or "/live" not in allowed_menus(user):
+        await ws.close(code=1008)
+        return
+    preview = _preview(ws, user["access"], view)
+    loop = asyncio.get_running_loop()
+    check_at = loop.time() + 5
+    previous = None
+    await ws.accept()
+    try:
+        while True:
+            if loop.time() >= check_at:
+                user = await current_session_user(ws, session_claims(ws))
+                if not user or "/live" not in allowed_menus(user):
+                    await ws.close(code=1008)
+                    return
+                check_at = loop.time() + 5
+            frame = preview.frame if loop.time() - preview.received_at < FRAME_EXPIRY else b""
+            if frame is previous:
+                try:
+                    await asyncio.wait_for(preview.changed.wait(), 1)
+                    continue
+                except TimeoutError:
+                    if frame:
+                        continue
+            await asyncio.wait_for(ws.send_bytes(frame), 5)
+            if await asyncio.wait_for(ws.receive_text(), 5) != "ok":
+                await ws.close(code=1008)
+                return
+            previous = frame
+    except WebSocketDisconnect:
+        pass
+    except TimeoutError:
+        await ws.close(code=1001)
 
 
 def _session_signature(request, prefix, owner, resource):
@@ -69,10 +166,7 @@ async def _proxy(request, warehouse, view, protocol, owner, session=None):
 @router.api_route("/publish/{warehouse}/{view}", methods=["POST", "OPTIONS"], include_in_schema=False)
 @router.api_route("/publish/{warehouse}/{view}/{session}", methods=["PATCH", "DELETE"], include_in_schema=False)
 async def publish(request: Request, warehouse: Warehouse, view: View, session: str | None = None):
-    config = request.app.state.settings.live_mirror
-    token = config.token_for(warehouse)
-    supplied = request.headers.get("authorization", "")
-    if len(token) < 32 or not hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode()):
+    if not _publisher_authorized(request, warehouse):
         raise HTTPException(401, "Invalid publisher credentials")
     return await _proxy(request, warehouse, view, "whip", "publisher", session)
 
