@@ -7,6 +7,8 @@ import api, { post } from "../api";
 import SuccessToast from "./SuccessToast";
 import ExpandRowButton from "./ExpandRowButton";
 import SuggestionFilter from "./SuggestionFilter";
+import ExcelImportHistory from "./ExcelImportHistory";
+import TableActionButton from "./TableActionButton";
 
 const columns = [
   ["mawb", "MAWB"],
@@ -27,6 +29,8 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [latestImportId, setLatestImportId] = useState(null);
   const [filters, setFilters] = useState(initialFilters);
   const [appliedFilters, setAppliedFilters] = useState(initialFilters);
   const [grouped, setGrouped] = useState(false);
@@ -59,8 +63,16 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
       body.append("file", file);
       const response = await fetch("/api/clearance-types/import", { method: "POST", body });
       const result = await response.json();
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Periksa file Excel.");
-      setNotice({ title: "Impor Excel berhasil", message: `${result.saved} data disimpan.` });
+      const importId = result.id ?? response.headers.get("X-Import-ID");
+      if (importId) setLatestImportId(importId);
+      if (!response.ok) {
+        const message = typeof result.detail === "string" ? result.detail : "Periksa file Excel.";
+        throw new Error(importId ? `${message} ID impor ${importId}` : message);
+      }
+      setNotice({
+        title: "Impor Excel berhasil",
+        message: `${result.inserted} baru · ${result.updated} diperbarui · ${result.unchanged} tanpa perubahan · ${result.duplicates} duplikat. ID impor ${importId}`,
+      });
       setPage(1);
       await load();
     } catch (error) {
@@ -166,6 +178,8 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
         {(canDownloadTemplate || !readOnly) && <div className="flex flex-wrap items-center gap-3">
           {canDownloadTemplate && <a className="btn-ghost" href="/api/clearance-types/template">Download Template</a>}
           {!readOnly && <>
+            <TableActionButton aria-expanded={showHistory}
+              onClick={() => setShowHistory(!showHistory)}>Riwayat Upload</TableActionButton>
             <input ref={fileInput} type="file" accept=".xlsx,.xls" className="hidden" onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
@@ -178,6 +192,7 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
         </div>}
       </div>
     </section>
+    {showHistory && <ExcelImportHistory key={latestImportId} />}
     <section className="panel">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h3>Mode Tampilan</h3>

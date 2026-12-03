@@ -152,7 +152,7 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
       const result = await api("/labels/import", { method: "POST", body });
       setNotice({
         title: "Impor Excel berhasil",
-        message: `${result.imported ?? 0} ditambahkan · ${result.updated ?? 0} diperbarui · ${result.skipped ?? 0} dilewati`,
+        message: `${result.imported ?? 0} ditambahkan · ${result.changed ?? result.updated ?? 0} diperbarui · ${result.unchanged ?? 0} tanpa perubahan · ${result.duplicates ?? 0} duplikat.${result.id ? ` ID impor ${result.id}` : ""}`,
       });
       await load();
     } catch (e) { showError(`Impor Excel gagal: ${e.message}`); }

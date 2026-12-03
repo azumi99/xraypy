@@ -3,6 +3,7 @@ import api from "../api";
 import { PJT_COMPANIES } from "../pjtCompanies";
 import { grantableMenus, menusForRole, menusForUser } from "../navigation";
 import Badge from "./Badge";
+import TableWorkspace from "./TableWorkspace";
 
 const EMPTY_USER = { email: "", access: "cas", role: "operator", active: true, password: "", pjt_code: "" };
 const ROLE_LABELS = { admin: "Admin global", operator: "Operator", bc: "Bea Cukai", label_print: "Print Label" };
@@ -55,7 +56,7 @@ export default function UsersTab() {
     finally { setBusy(false); }
   };
 
-  return <div className="data-workspace grid min-w-0 gap-3">
+  return <TableWorkspace>
     <section className="panel">
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" className="btn-clay" disabled={busy} onClick={() => open()}>Tambah akun</button>
@@ -145,5 +146,5 @@ export default function UsersTab() {
         </table>
       </div>
     </section>
-  </div>;
+  </TableWorkspace>;
 }

@@ -11,7 +11,14 @@ export default function TableFilterForm({
       onApply();
     }}>
       {fields && <div className="grid grid-cols-1 items-end gap-3 mt-4 sm:grid-cols-2 lg:grid-cols-4 [&_.field]:block [&_.field]:h-9 [&_.field]:min-w-0">
-        {fields.map(([key, label, type]) => type ? (
+        {fields.map(([key, label, type, options]) => options ? (
+          <label key={key} className="block min-w-0 text-xs font-bold">
+            {label}
+            <select className="field mt-1" value={values[key]} onChange={(event) => onChange(key, event.target.value)}>
+              {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+            </select>
+          </label>
+        ) : type ? (
           <label key={key} className="block min-w-0 text-xs font-bold">
             {label}
             <input className="field mt-1" type={type} value={values[key]} aria-invalid={invalidNativeFields || undefined}

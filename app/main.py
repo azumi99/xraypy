@@ -196,6 +196,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session_user = await current_session_user(request, claims)
             user = public_user(session_user) if session_user else None
             request.state.validated_user = user
+            request.state.auth_role = session_user["role"] if session_user else None
             request.state.label_pjt_code = session_user.get("pjt_code") if session_user else None
             if path not in ("/api/auth/login", "/api/auth/web-login", "/api/auth/captcha", "/api/auth/session", "/api/auth/logout") and not user:
                 return JSONResponse({"detail": "authentication required"}, status_code=401)
@@ -411,14 +412,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = identity(request)
         if user:
             account = await current_session_user(request, session_claims(request))
+            if account and account["role"] == "admin":
+                menus = allowed_menus(account)
+                requested = f"/{page}"
+                target = requested if page_allowed(requested, menus) else (menus[0] if menus else "/no-access")
+                if f"/{full_path}" != target:
+                    query = f"?{request.url.query}" if request.url.query else ""
+                    return RedirectResponse(target + query, headers={"Cache-Control": "no-store"})
+                return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
             if account and account.get("menu_access") is not None:
                 menus = allowed_menus(account)
                 if not page_allowed(f"/{page}", menus) or not full_path.startswith(f"{user['access']}/"):
                     target = f"/{user['access']}{menus[0] if menus else '/no-access'}"
                     return RedirectResponse(target, headers={"Cache-Control": "no-store"})
                 return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
-        if user and user.get("role") == "admin" and full_path != f"{user['access']}/users":
-            return RedirectResponse(f"/{user['access']}/users", headers={"Cache-Control": "no-store"})
+        if user and page.split("/", 1)[0] in ("users", "clearance-import-history", "label-import-history"):
+            target = "/labels" if user.get("role") == "label_print" else "/dashboard"
+            return RedirectResponse(f"/{user['access']}{target}", headers={"Cache-Control": "no-store"})
         if user and user.get("role") == "label_print" and full_path not in (
             f"{user['access']}/labels", f"{user['access']}/labels/guide", f"{user['access']}/clearance-type",
         ):

@@ -21,6 +21,7 @@
   --text: #e5edf3;
   --text-muted: #a3b2c1;
   --border: #344555;
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23e5edf3' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 :root[data-theme="light"] {
@@ -38,6 +39,7 @@
   --text: #2d3748;
   --text-muted: #64748b;
   --border: #e2e8f0;
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%232d3748' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 .theme-switch { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border: 2px solid var(--border); border-radius: 12px; color: var(--text); font-size: 12px; font-weight: 700; }
@@ -68,7 +70,7 @@
 
 :root[data-theme="light"] .glass { box-shadow: 6px 6px 0 #2d3748; }
 :root[data-theme="light"] .btn-clay { color: #102c1c; }
-:root[data-theme="light"] .select-clay { box-shadow: 3px 3px 0 #2d3748; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%232d3748' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); }
+:root[data-theme="light"] .select-clay { box-shadow: 3px 3px 0 #2d3748; }
 :root[data-theme="light"] .st-saved, :root[data-theme="light"] .st-NEW, :root[data-theme="light"] .st-PAIRED { color: #147443; }
 :root[data-theme="light"] .st-duplicate, :root[data-theme="light"] .st-DUPLICATE { color: #b52828; }
 :root[data-theme="light"] .st-review, :root[data-theme="light"] .st-REVIEW { color: #b94d06; }
@@ -223,16 +225,13 @@
 
   /* input & select SERAGAM: padding 10px 14px, radius 12px, border 3px, font 13px */
   .select-clay {
-    @apply rounded-xl px-3 py-2 pr-9 text-[13px]
-            font-bold cursor-pointer outline-none appearance-none;
+    @apply rounded-xl px-3 py-2 text-[13px]
+            font-bold cursor-pointer outline-none;
     background-color: var(--bg-cream);
     color: var(--text);
     border: 3px solid var(--border);
     box-shadow: 3px 3px 0 #080d12;
     transition: border-color 200ms ease-out;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23e5edf3' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 12px center;
   }
   .select-clay:hover { border-color: var(--text); }
   /* efek aktif = sama seperti form Tambah Nomor AWB (.field) */
@@ -289,7 +288,7 @@
   .source-control-row, .source-camera-row, .source-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
   .source-actions:empty { display: none; }
   .source-label { color: var(--text-muted); font-size: 11px; font-weight: 700; white-space: nowrap; }
-  .source-select { min-height: 34px; max-width: 100%; padding: 6px 28px 6px 10px; border: 1px solid var(--border); border-radius: 8px; background-color: var(--bg); color: var(--text); font-size: 12px; }
+  .source-select { min-height: 34px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background-color: var(--bg); color: var(--text); font-size: 12px; }
   .source-device { flex: 1 1 180px; min-width: 0; }
   .source-button { min-height: 32px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 11px; font-weight: 700; }
   .source-button:hover:not(:disabled) { border-color: var(--cta); }
@@ -455,6 +454,20 @@
   .label-workspace .btn-clay:hover, .label-workspace .btn-ghost:hover { transform: none; box-shadow: none; filter: brightness(1.08); }
   .label-workspace .field { padding: 7px 10px; border-width: 1px; border-radius: 8px; font-size: 12px; }
   .label-workspace .field:focus { border-color: var(--label-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--label-accent), transparent 75%); }
+  select:is(.field, .select-clay, .source-select), .label-workspace select.field {
+    appearance: none;
+    padding-right: 42px;
+    background-image: var(--select-arrow);
+    background-repeat: no-repeat;
+    background-position: right 16px center;
+    background-size: 12px 12px;
+  }
+  @media (forced-colors: active) {
+    select:is(.field, .select-clay, .source-select), .label-workspace select.field {
+      appearance: auto;
+      background-image: none;
+    }
+  }
   .label-workspace .awb-data-table th, .label-workspace .awb-data-table td { padding: 9px 10px; }
   .label-workspace .awb-data-table th, .label-workspace .awb-data-table td { text-align: center; }
   .label-workspace .awb-data-table input[type="checkbox"] { accent-color: #237969; }

@@ -1,11 +1,12 @@
 """Global administrator endpoints for warehouse accounts."""
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .clearance_audit import ExcelImportHistoryQuery
 from .menu_access import GRANTABLE_MENUS
 from .pjt import normalize_pjt_code
 from .security import identity
@@ -63,6 +64,38 @@ def admin_store(request: Request):
 @router.get("")
 async def list_users(request: Request):
     return await admin_store(request).list_users()
+
+
+@router.get("/clearance-import-history")
+async def clearance_import_history(request: Request, query: Annotated[ExcelImportHistoryQuery, Query()]):
+    admin_store(request)
+    return await request.app.state.store.excel_import_history(None, query.offset, filters=query)
+
+
+@router.get("/clearance-import-history/{import_id}")
+async def clearance_import_details(request: Request, import_id: str, page: int = Query(1, ge=1, le=1_000_000)):
+    return await _import_details(request, import_id, page, "clearance")
+
+
+@router.get("/label-import-history")
+async def label_import_history(request: Request, query: Annotated[ExcelImportHistoryQuery, Query()]):
+    admin_store(request)
+    return await request.app.state.store.excel_import_history(None, query.offset, filters=query, import_type="label")
+
+
+@router.get("/label-import-history/{import_id}")
+async def label_import_details(request: Request, import_id: str, page: int = Query(1, ge=1, le=1_000_000)):
+    return await _import_details(request, import_id, page, "label")
+
+
+async def _import_details(request, import_id, page, import_type):
+    admin_store(request)
+    result = await request.app.state.store.excel_import_history(
+        None, (page - 1) * 20, import_id.lower(), import_type=import_type,
+    )
+    if result["upload"] is None:
+        raise HTTPException(404, "Riwayat upload tidak ditemukan.")
+    return result
 
 
 @router.post("", status_code=201)

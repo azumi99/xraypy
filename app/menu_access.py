@@ -3,7 +3,7 @@
 import re
 
 ROLE_MENUS = {
-    "admin": ("/users",),
+    "admin": ("/users", "/clearance-import-history", "/label-import-history"),
     "operator": ("/dashboard", "/live", "/awb", "/matrix", "/daily-report", "/labels", "/clearance-type", "/settings"),
     "bc": ("/dashboard", "/awb", "/matrix", "/labels"),
     "label_print": ("/labels", "/clearance-type"),
@@ -18,6 +18,9 @@ GRANTABLE_MENUS = {
 }
 DATA_MENUS = {"/dashboard", "/live", "/awb", "/matrix"}
 AWB_READ_MENUS = {"/dashboard", "/awb", "/matrix"}
+IMPORT_HISTORY_DETAIL = re.compile(
+    r"(/(?:clearance|label)-import-history)/detail/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE,
+)
 
 
 def allowed_menus(user):
@@ -35,6 +38,8 @@ def page_allowed(path, menus):
         return True
     if path == "/labels/guide":
         return "/labels" in menus
+    if match := IMPORT_HISTORY_DETAIL.fullmatch(path):
+        return match[1] in menus
     return path.startswith("/awb/") and path.removeprefix("/awb/").isdigit() and "/awb" in menus
 
 
@@ -44,6 +49,12 @@ def api_allowed(path, method, menus):
         return "/live" in allowed
     if path.startswith("/api/auth/"):
         return True
+    for menu in ("/clearance-import-history", "/label-import-history"):
+        prefix = f"/api/users{menu}"
+        if path == prefix or path.startswith(prefix + "/"):
+            return menu in allowed
+    if path == "/api/users" or path.startswith("/api/users/"):
+        return "/users" in allowed
     if path.startswith(("/api/labels/", "/api/clearance-types/", "/api/settings/")) or path in (
         "/api/labels", "/api/clearance-types",
     ):

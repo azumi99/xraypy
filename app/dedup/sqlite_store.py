@@ -18,6 +18,9 @@ from pathlib import Path
 
 import numpy as np
 
+from ..clearance_audit import (
+    HEADER_COLUMNS, ROW_COLUMNS, audit_values, classify_label_rows, classify_rows, label_audit_key,
+)
 from ..config import Settings
 from ..warehouse import current_warehouse, warehouse_sql
 from .awb_table import GROUP_KEYS, contains, page_query, suggestion_query
@@ -115,6 +118,40 @@ CREATE TABLE IF NOT EXISTS session (
     started_at TEXT NOT NULL,
     stopped_at TEXT
 );
+CREATE TABLE IF NOT EXISTS clearance_import_log (
+    id TEXT PRIMARY KEY,
+    warehouse TEXT NOT NULL CHECK (warehouse IN ('cas', 'bgd')),
+    uploader_email TEXT NOT NULL,
+    uploader_role TEXT NOT NULL,
+    pjt_code TEXT,
+    filename TEXT NOT NULL,
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+    uploaded_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('saved', 'rejected')),
+    error TEXT,
+    inserted INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    unchanged INTEGER NOT NULL,
+    duplicates INTEGER NOT NULL,
+    import_type TEXT NOT NULL DEFAULT 'clearance' CHECK (import_type IN ('clearance', 'label'))
+);
+
+CREATE TABLE IF NOT EXISTS clearance_import_log_row (
+    import_id TEXT NOT NULL REFERENCES clearance_import_log(id),
+    row_number INTEGER NOT NULL,
+    mawb TEXT NOT NULL,
+    hawb TEXT NOT NULL,
+    pjt_code TEXT,
+    action TEXT NOT NULL CHECK (action IN ('inserted', 'updated', 'unchanged', 'duplicate', 'rejected')),
+    before_data TEXT,
+    after_data TEXT,
+    part INTEGER NOT NULL DEFAULT 0 CHECK (part >= 0),
+    PRIMARY KEY (import_id, row_number, part)
+);
+
+CREATE INDEX IF NOT EXISTS clearance_import_log_uploader_idx
+    ON clearance_import_log (warehouse, uploader_email, uploaded_at DESC, id DESC);
+
 CREATE TABLE IF NOT EXISTS clearance_type (
     warehouse TEXT NOT NULL CHECK (warehouse IN ('cas', 'bgd')),
     mawb TEXT NOT NULL, hawb TEXT NOT NULL, clearance_type TEXT NOT NULL,
@@ -173,7 +210,35 @@ class SqliteStore(IdentityStore):
             for column in ("tglawb", "nomor_aju", "pjt_code"):
                 if column not in columns:
                     self._conn.execute(f"ALTER TABLE clearance_type ADD COLUMN {column} TEXT")
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(clearance_import_log)")}
+            for column in ("client_ip", "browser", "device", "user_agent"):
+                if column not in columns:
+                    self._conn.execute(f"ALTER TABLE clearance_import_log ADD COLUMN {column} TEXT")
+            self._migrate_import_audit(self._conn)
         return _WarehouseConnection(self._conn)
+
+    @staticmethod
+    def _migrate_import_audit(conn):
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            headers = {row[1] for row in conn.execute("PRAGMA table_info(clearance_import_log)")}
+            if "import_type" not in headers:
+                conn.execute("ALTER TABLE clearance_import_log ADD COLUMN import_type TEXT NOT NULL DEFAULT 'clearance' "
+                             "CHECK (import_type IN ('clearance', 'label'))")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(clearance_import_log_row)")}
+            if "part" not in columns:
+                conn.execute("ALTER TABLE clearance_import_log_row RENAME TO clearance_import_log_row_previous")
+                conn.execute("""CREATE TABLE clearance_import_log_row (
+                    import_id TEXT NOT NULL REFERENCES clearance_import_log(id), row_number INTEGER NOT NULL,
+                    mawb TEXT NOT NULL, hawb TEXT NOT NULL, pjt_code TEXT,
+                    action TEXT NOT NULL CHECK (action IN ('inserted','updated','unchanged','duplicate','rejected')),
+                    before_data TEXT, after_data TEXT, part INTEGER NOT NULL DEFAULT 0 CHECK (part >= 0),
+                    PRIMARY KEY (import_id, row_number, part))""")
+                conn.execute(f"INSERT INTO clearance_import_log_row ({ROW_COLUMNS}) "
+                             "SELECT *, 0 FROM clearance_import_log_row_previous")
+                conn.execute("DROP TABLE clearance_import_log_row_previous")
+            conn.execute("CREATE INDEX IF NOT EXISTS clearance_import_log_type_order_idx "
+                         "ON clearance_import_log (import_type, uploaded_at DESC, id DESC)")
 
     async def initialize(self) -> None:
         await asyncio.to_thread(self._connect)
@@ -434,27 +499,88 @@ class SqliteStore(IdentityStore):
 
         return await asyncio.to_thread(run)
 
-    async def import_clearance_types(self, rows, *, pjt_code: str | None = None):
+    async def import_clearance_types(self, rows, duplicates, metadata, *, pjt_code=None, error=None):
         def run():
             warehouse = current_warehouse()
             with self._lock:
                 conn = self._connect()
                 with conn:
-                    saved = conn.executemany(
-                        """INSERT INTO clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
-                           VALUES (?, ?, ?, ?, ?, ?, ?)
-                           ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
-                               clearance_type=excluded.clearance_type,
-                               tglawb=COALESCE(excluded.tglawb, clearance_type.tglawb),
-                               nomor_aju=COALESCE(excluded.nomor_aju, clearance_type.nomor_aju),
-                               pjt_code=COALESCE(excluded.pjt_code, clearance_type.pjt_code)
-                           WHERE ? IS NULL OR clearance_type.pjt_code=?""",
-                        [(warehouse, *row, pjt_code, pjt_code) for row in rows],
-                    )
-                    if pjt_code is not None and saved.rowcount != len(rows):
-                        raise ValueError("Impor dibatalkan. Ada data Clearance Type di luar kode PJT akun.")
+                    existing = {}
+                    if error is None:
+                        conn.execute("BEGIN IMMEDIATE")
+                        keys = json.dumps([[row[1], row[2]] for row in rows])
+                        records = conn.execute(
+                            """SELECT entry.mawb, entry.hawb, entry.clearance_type, entry.tglawb,
+                                      entry.nomor_aju, entry.pjt_code
+                               FROM json_each(?) AS keys JOIN clearance_type AS entry
+                                 ON entry.mawb=json_extract(keys.value, '$[0]')
+                                AND entry.hawb=json_extract(keys.value, '$[1]')
+                               WHERE entry.warehouse=?""",
+                            (keys, warehouse),
+                        )
+                        existing = {(row[0], row[1]): tuple(row)[2:] for row in records}
+                    writes, audit = classify_rows(rows, duplicates, existing, pjt_code, error)
+                    if writes:
+                        conn.executemany(
+                            """INSERT INTO clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
+                               VALUES (?, ?, ?, ?, ?, ?, ?)
+                               ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
+                                   clearance_type=excluded.clearance_type, tglawb=excluded.tglawb,
+                                   nomor_aju=excluded.nomor_aju, pjt_code=excluded.pjt_code""",
+                            [(warehouse, *row) for row in writes],
+                        )
+                    return self._write_import_audit(conn, metadata, audit, error)
 
-        await asyncio.to_thread(run)
+        return await asyncio.to_thread(run)
+
+    @staticmethod
+    def _write_import_audit(conn, metadata, audit, error, import_type="clearance"):
+        header, details, totals = audit_values(metadata, audit, error, import_type)
+        conn.execute(
+            f"INSERT INTO clearance_import_log ({HEADER_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (*header[:7], header[7].isoformat(), *header[8:]),
+        )
+        conn.executemany(
+            f"INSERT INTO clearance_import_log_row ({ROW_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?)", details,
+        )
+        return totals
+
+    async def excel_import_history(self, email, offset, import_id=None, *, filters=None, import_type="clearance"):
+        def run():
+            with self._lock:
+                conn = self._connect()
+                scope = "import_type=? AND warehouse=? AND uploader_email=?" if email is not None else "import_type=?"
+                args = (import_type, current_warehouse(), email) if email is not None else (import_type,)
+                upload = None
+                if import_id is None:
+                    table = "clearance_import_log"
+                    params = list(args)
+
+                    def bind(value):
+                        params.append(value)
+                        return "?"
+
+                    conditions = filters.conditions(bind, contains) if filters else []
+                    where = "WHERE " + " AND ".join([scope, *conditions])
+                    args = params
+                    order = "uploaded_at DESC, id DESC"
+                else:
+                    table = "clearance_import_log_row"
+                    upload = conn.execute(
+                        f"SELECT * FROM clearance_import_log WHERE {scope} AND id=?", (*args, import_id),
+                    ).fetchone()
+                    if upload is None:
+                        return {"items": [], "total": 0, "upload": None}
+                    where = "WHERE import_id=?"
+                    order = "row_number, part"
+                    args = (import_id,)
+                total = conn.execute(f"SELECT count(*) FROM {table} {where}", args).fetchone()[0]
+                records = conn.execute(
+                    f"SELECT * FROM {table} {where} ORDER BY {order} LIMIT 20 OFFSET ?", (*args, offset),
+                )
+                return {"items": [dict(row) for row in records], "total": total, "upload": dict(upload) if upload else None}
+
+        return await asyncio.to_thread(run)
 
     async def list_labels(self, pjt_code=None):
         def run():
@@ -475,25 +601,48 @@ class SqliteStore(IdentityStore):
                 )]
         return await asyncio.to_thread(run)
 
-    async def import_labels(self, rows, pjt_code=None):
+    async def import_labels(self, rows, pjt_code=None, *, metadata=None, error=None):
         def run():
             inserted = updated = 0
             with self._lock:
                 conn = self._connect()
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    for row in rows:
+                    writes = rows
+                    if metadata is not None:
+                        existing = {}
+                        if error is None and rows:
+                            keys = json.dumps(list({label_audit_key(row[1:]) for row in rows}))
+                            records = conn.execute(
+                                """SELECT l.mawb, l.hawb, l.part, l.pcs_mawb, l.pcs_hawb, l.airlines_name, l.flight_no, l.route
+                                   FROM json_each(?) AS keys JOIN label_print AS l
+                                     ON l.mawb=json_extract(keys.value, '$[0]')
+                                    AND l.hawb=json_extract(keys.value, '$[1]')
+                                    AND l.part=json_extract(keys.value, '$[2]')
+                                   WHERE COALESCE(l.pjt_code, '')=COALESCE(?, '')""",
+                                (keys, pjt_code),
+                            )
+                            existing = {tuple(row)[:3]: tuple(row)[3:] for row in records}
+                        writes, audit = classify_label_rows(rows, existing, pjt_code, error)
+                    query = """INSERT INTO label_print
+                        (mawb, pcs_mawb, hawb, pcs_hawb, part, airlines_name, flight_no, route, pjt_code)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (mawb, hawb, part, COALESCE(pjt_code, '')) DO UPDATE SET
+                        pcs_mawb=excluded.pcs_mawb, pcs_hawb=excluded.pcs_hawb,
+                        airlines_name=excluded.airlines_name, flight_no=excluded.flight_no,
+                        route=excluded.route, updated_at=CURRENT_TIMESTAMP"""
+                    if metadata is not None:
+                        conn.executemany(warehouse_sql(query), [(*row, pjt_code) for row in writes])
+                        totals = self._write_import_audit(conn, metadata, audit, error, "label")
+                        conflicts = totals["updated"] + totals["unchanged"] + totals["duplicates"]
+                        return {**totals, "id": metadata[0], "imported": totals["inserted"],
+                                "changed": totals["updated"], "updated": conflicts, "skipped": conflicts}
+                    for row in writes:
                         exists = conn.execute(
                             "SELECT 1 FROM label_print WHERE mawb=? AND hawb=? AND part=? AND pjt_code IS ?",
                             (row[0], row[2], row[4], pjt_code),
                         ).fetchone()
-                        conn.execute("""INSERT INTO label_print
-                            (mawb, pcs_mawb, hawb, pcs_hawb, part, airlines_name, flight_no, route, pjt_code)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT (mawb, hawb, part, COALESCE(pjt_code, '')) DO UPDATE SET
-                            pcs_mawb=excluded.pcs_mawb, pcs_hawb=excluded.pcs_hawb,
-                            airlines_name=excluded.airlines_name, flight_no=excluded.flight_no,
-                            route=excluded.route, updated_at=CURRENT_TIMESTAMP""", (*row, pjt_code))
+                        conn.execute(query, (*row, pjt_code))
                         if exists:
                             updated += 1
                         else:

@@ -1,4 +1,5 @@
 import { BoxIcon, ClearanceIcon, DailyReportIcon, PrinterIcon, QueueIcon, SettingsIcon, TableIcon, VideoIcon } from "./icons";
+import { excelImportDetailId, excelImportPaths } from "./routes";
 
 const TABS = [
   { path: "/dashboard", roles: ["operator", "bc"], label: "Dashboard", icon: <BoxIcon /> },
@@ -7,8 +8,10 @@ const TABS = [
   { path: "/matrix", roles: ["operator", "bc"], label: "Matrix", icon: <TableIcon /> },
   { path: "/daily-report", roles: ["operator"], label: "Rekap Harian", icon: <DailyReportIcon /> },
   { path: "/labels", roles: ["operator", "bc", "label_print"], label: "Print Label", icon: <PrinterIcon /> },
-  { path: "/clearance-type", roles: ["operator", "label_print"], label: "Clearance Type", icon: <ClearanceIcon /> },
+  { path: "/clearance-type", roles: ["operator", "label_print"], label: "Upload AJU", icon: <ClearanceIcon /> },
   { path: "/users", roles: ["admin"], label: "Manajemen User", icon: <SettingsIcon /> },
+  { path: "/clearance-import-history", roles: ["admin"], label: "Riwayat Upload AJU", icon: <ClearanceIcon /> },
+  { path: "/label-import-history", roles: ["admin"], label: "Riwayat Import Print Label", icon: <PrinterIcon /> },
   { path: "/settings", roles: ["operator"], label: "Setting", icon: <SettingsIcon /> },
 ];
 
@@ -35,5 +38,6 @@ export function menusForUser(user) {
 export function canOpenMenu(path, menus) {
   return menus.some((menu) => menu.path === path ||
     (menu.path === "/labels" && path === "/labels/guide") ||
+    (excelImportPaths.includes(menu.path) && path.startsWith(`${menu.path}/detail/`) && excelImportDetailId(path) !== null) ||
     (menu.path === "/awb" && /^\/awb\/\d+$/.test(path)));
 }

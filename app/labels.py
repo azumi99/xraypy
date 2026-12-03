@@ -1,5 +1,8 @@
 """Label import and authenticated endpoints."""
 
+import asyncio
+from datetime import UTC, datetime
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated
@@ -10,6 +13,7 @@ from openpyxl import Workbook, load_workbook
 import xlrd
 from pydantic import BaseModel
 
+from .clearance_audit import import_metadata
 from .pjt import normalize_pjt_code
 from .security import identity, require_operator
 from .warehouse import current_warehouse
@@ -34,12 +38,12 @@ def _text(value):
     return str(value).strip() if value is not None and str(value).strip() else None
 
 
-def _parse_rows(values) -> list[tuple]:
+def _parse_rows(values, *, track_rows=False) -> list[tuple]:
     headers = [str(value or "").strip().lower() for value in next(values, ())]
     if "mawb" not in headers or "hawb" not in headers:
         raise ValueError("Workbook must contain mawb and hawb headers")
     rows = []
-    for cells in values:
+    for number, cells in enumerate(values, start=2):
         row = dict(zip(headers, cells, strict=False))
         mawb = str(row.get("mawb") or "").strip()
         hawb = str(row.get("hawb") or "").strip()
@@ -51,8 +55,8 @@ def _parse_rows(values) -> list[tuple]:
         if len(rows) + (pcs_hawb or 1) > 100_000:
             raise ValueError("Workbook expands to more than 100000 labels")
         for part in range(1, (pcs_hawb or 1) + 1):
-            rows.append((mawb, pcs_mawb, hawb, pcs_hawb, part,
-                         _text(row.get("airlines_name")), flight, _text(row.get("route"))))
+            label = (mawb, pcs_mawb, hawb, pcs_hawb, part, _text(row.get("airlines_name")), flight, _text(row.get("route")))
+            rows.append((number, *label) if track_rows else label)
     return rows
 
 
@@ -113,7 +117,16 @@ async def download_template(request: Request):
 @router.post("/import")
 async def import_labels(request: Request, file: Annotated[UploadFile, File()],
                         pjt_code: Annotated[str | None, Form()] = None):
+    uploaded_at = datetime.now(UTC)
+    try:
+        payload = await file.read()
+    finally:
+        await file.close()
+    metadata = import_metadata(request, file.filename, payload, uploaded_at)
+    store = request.app.state.store
     print_only = (identity(request) or {}).get("role") == "label_print"
+    rows = []
+    code = None
     try:
         if print_only:
             code = request.state.label_pjt_code
@@ -123,16 +136,17 @@ async def import_labels(request: Request, file: Annotated[UploadFile, File()],
                 raise HTTPException(403, "Import hanya untuk PJT akun ini.")
         else:
             code = normalize_pjt_code(pjt_code) if pjt_code else None
-        payload = await file.read()
-        rows = parse_workbook(payload)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    finally:
-        await file.close()
-    if code and not print_only and code not in await list_pjt_codes(request):
-        raise HTTPException(422, "Kode PJT belum terdaftar di warehouse ini.")
-    store = request.app.state.store
-    return await store.import_labels(rows, code) if code else await store.import_labels(rows)
+        if code:
+            metadata = (*metadata[:4], code, *metadata[5:])
+        rows = await asyncio.to_thread(parse_workbook, payload, partial(_parse_rows, track_rows=True))
+        if code and not print_only and code not in await list_pjt_codes(request):
+            raise HTTPException(422, "Kode PJT belum terdaftar di warehouse ini.")
+    except (HTTPException, ValueError) as exc:
+        message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        await store.import_labels(rows, code, metadata=metadata, error=message)
+        status = exc.status_code if isinstance(exc, HTTPException) else 400
+        raise HTTPException(status, message, headers={"X-Import-ID": metadata[0]}) from exc
+    return await store.import_labels(rows, code, metadata=metadata)
 
 
 @router.post("/delete-many")

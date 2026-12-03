@@ -1,10 +1,11 @@
 """Warehouse-scoped Clearance Type import and listing."""
 
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime
 from io import BytesIO
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request, UploadFile
+from fastapi import APIRouter, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from openpyxl import Workbook
 from openpyxl.formatting.rule import FormulaRule
@@ -13,6 +14,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from pydantic import BaseModel
 
+from .clearance_audit import ExcelImportHistoryQuery, import_metadata
 from .labels import parse_workbook
 from .pjt import normalize_pjt_code
 from .security import identity
@@ -34,6 +36,7 @@ def _parse_rows(values):
         raise ValueError("Setiap kolom hanya boleh muncul sekali.")
     positions = {column: headers.index(column.lower()) for column in COLUMNS if column.lower() in headers}
     records = {}
+    duplicates = []
     for number, cells in enumerate(values, start=2):
         fields = {}
         for column, index in positions.items():
@@ -46,13 +49,16 @@ def _parse_rows(values):
         if not all(fields[column] for column in REQUIRED_COLUMNS):
             raise ValueError(f"Baris {number}: isi mawb, hawb, dan clearance_type.")
         mawb, hawb, kind = (fields[column] for column in REQUIRED_COLUMNS)
-        records[mawb, hawb] = (mawb, hawb, kind, *(fields.get(column) or None for column in
+        key = (mawb, hawb)
+        if key in records:
+            duplicates.append(records[key])
+        records[key] = (number, mawb, hawb, kind, *(fields.get(column) or None for column in
                               ("tglawb", "nomor_aju", "Kode PJT")))
         if len(records) > MAX_CLEARANCE_RECORDS:
             raise ValueError("Maksimal 100.000 pasangan MAWB dan HAWB per file.")
     if not records:
         raise ValueError("File belum berisi data.")
-    return list(records.values())
+    return list(records.values()), duplicates
 
 
 @router.get("")
@@ -146,25 +152,51 @@ def clearance_template(request: Request):
         )
 
 
+@router.get("/import-history")
+async def clearance_import_history(request: Request, query: Annotated[ExcelImportHistoryQuery, Query()]):
+    return await request.app.state.store.excel_import_history(
+        request.state.validated_user["email"], query.offset, filters=query,
+    )
+
+
+@router.get("/import-history/{import_id}")
+async def clearance_import_details(
+    request: Request, import_id: str, page: int = Query(1, ge=1, le=1_000_000),
+):
+    return await request.app.state.store.excel_import_history(
+        request.state.validated_user["email"], (page - 1) * 20, import_id,
+    )
+
+
 @router.post("/import")
 async def import_clearance_types(request: Request, file: UploadFile):
+    uploaded_at = datetime.now(UTC)
     try:
-        rows = await asyncio.to_thread(parse_workbook, await file.read(), _parse_rows)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        data = await file.read()
     finally:
         await file.close()
-    role = (identity(request) or {}).get("role", "operator")
-    code = request.state.label_pjt_code if role == "operator" else _write_scope(request)
-    if code:
-        try:
+    user = request.state.validated_user
+    role = request.state.auth_role
+    account_code = request.state.label_pjt_code
+    metadata = import_metadata(request, file.filename, data, uploaded_at)
+    import_id = metadata[0]
+    store = request.app.state.store
+    rows, duplicates = [], []
+    try:
+        rows, duplicates = await asyncio.to_thread(parse_workbook, data, _parse_rows)
+        code = account_code if role == "operator" else _write_scope(request)
+        if code:
             if any(row[-1] and normalize_pjt_code(row[-1]) != code for row in rows):
                 raise ValueError("Kode PJT di file harus sama dengan kode PJT akun.")
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        rows = [(*row[:-1], code) for row in rows]
+            rows = [(*row[:-1], code) for row in rows]
+    except (HTTPException, ValueError) as exc:
+        message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        await store.import_clearance_types(rows, duplicates, metadata, error=message)
+        status = exc.status_code if isinstance(exc, HTTPException) else 400
+        raise HTTPException(status, message, headers={"X-Import-ID": import_id}) from exc
     try:
-        await request.app.state.store.import_clearance_types(rows, pjt_code=code)
+        totals = await store.import_clearance_types(rows, duplicates, metadata, pjt_code=code)
     except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return {"saved": len(rows)}
+        await store.import_clearance_types(rows, duplicates, metadata, error=str(exc))
+        raise HTTPException(409, str(exc), headers={"X-Import-ID": import_id}) from exc
+    return {"id": import_id, "saved": len(rows), **totals}

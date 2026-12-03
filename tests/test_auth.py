@@ -1,3 +1,4 @@
+import json
 import asyncio
 import sqlite3
 from types import SimpleNamespace
@@ -259,7 +260,7 @@ def test_bc_account_has_warehouse_scoped_label_access(client, warehouse):
         assert current_warehouse() == warehouse
         return [{"hawb": "H1"}]
 
-    async def import_labels(rows):
+    async def import_labels(rows, pjt_code=None, *, metadata=None):
         assert current_warehouse() == warehouse
         assert len(rows) == 1
         return {"imported": 1}
@@ -408,7 +409,11 @@ def test_global_admin_manages_users_and_invalidates_previous_sessions(client):
     assert client.post("/api/auth/login", json=credentials).status_code == 403
     assert client.post("/api/auth/web-login", json=credentials).json()["user"]["role"] == "admin"
     assert client.get("/api/awb").status_code == 403
-    assert client.get("/dashboard", follow_redirects=False).headers["location"] == "/bgd/users"
+    assert client.get("/dashboard", follow_redirects=False).headers["location"] == "/users"
+    assert client.get("/bgd/users", follow_redirects=False).headers["location"] == "/users"
+    assert client.get("/cas/clearance-import-history", follow_redirects=False).headers["location"] == "/clearance-import-history"
+    assert client.get("/users", follow_redirects=False).status_code == 200
+    assert client.get("/clearance-import-history", follow_redirects=False).status_code == 200
     email = "new.operator@example.com"
     password = "initial-test-password"
     account = {"email": email, "password": password, "role": "operator", "access": "cas"}
@@ -420,6 +425,7 @@ def test_global_admin_manages_users_and_invalidates_previous_sessions(client):
     operator = TestClient(client.app, base_url="https://testserver")
     assert operator.post("/api/auth/login", json={"email": email, "password": password}).status_code == 200
     assert operator.get("/api/users").status_code == 403
+    assert operator.get("/clearance-import-history", follow_redirects=False).headers["location"] == "/cas/dashboard"
     updated = {"role": "label_print", "access": "bgd", "active": True,
                "password": "updated-test-password", "pjt_code": "PJT-A"}
     assert client.put(f"/api/users/{email}", json=updated).status_code == 200
@@ -533,13 +539,80 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
             assert example[3] == "000000000000000000000000000001"
             header.close()
         assert client.post(f"{path}/import", files={"file": ("template.xlsx", template.content)}).status_code == 400
-        assert client.post(f"{path}/import", files=workbook([("M1", "H1", "A")])).json() == {"saved": 1}
+        agent = "Mozilla/5.0 (Windows NT 10.0) Chrome/131.0.0.0 Safari/537.36"
+        result = client.post(f"{path}/import", files=workbook([("M1", "H1", "A")]),
+                             headers={"user-agent": agent, "x-forwarded-for": "203.0.113.10"}).json()
+        assert result["saved"] == result["inserted"] == 1
+        assert result["updated"] == result["unchanged"] == result["duplicates"] == 0
+        history = f"{path}/import-history"
+        items = client.get(history).json()["items"]
+        saved, rejected = items
+        assert (saved["id"], saved["uploader_email"], saved["filename"]) == (
+            result["id"], "cas@paratekno.com", "clearance.xlsx",
+        )
+        assert len(saved["sha256"]) == 64
+        assert (saved["browser"], saved["device"], saved["user_agent"]) == ("Chrome 131.0.0.0", "Windows", agent)
+        assert saved["client_ip"] != "203.0.113.10"
+        assert rejected["status"] == "rejected" and rejected["inserted"] == 0
+        assert client.get(history, params={"filename": "TEMPLATE", "status": "rejected"}).json()["total"] == 1
+        assert client.get(history, params={"status": "saved", "warehouse": "bgd"}).json()["total"] == 0
+        details = client.get(f"{history}/{saved['id']}").json()["items"]
+        assert [(row["row_number"], row["action"]) for row in details] == [(2, "inserted")]
         login("bgd")
         assert client.get(path).json() == []
         assert client.post(f"{path}/import", files=workbook(
             [("M1", datetime(2026, 11, 10), "H1", "00123", "B", "PJT-A")], full_header,
         )).status_code == 200
-        assert client.post(f"{path}/import", files=workbook([("M1", "H1", "C")])).status_code == 200
+        assert client.get(f"{history}/{saved['id']}").json()["total"] == 0
+        updated = client.post(f"{path}/import", files=workbook([("M1", "H1", "A"), ("M1", "H1", "C")])).json()
+        assert updated["updated"] == updated["duplicates"] == 1
+        details = client.get(f"{history}/{updated['id']}").json()["items"]
+        assert [(row["row_number"], row["action"]) for row in details] == [(2, "duplicate"), (3, "updated")]
+        before, after = (json.loads(details[1][key]) for key in ("before_data", "after_data"))
+        assert before["clearance_type"] == "B" and after["clearance_type"] == "C"
+        assert before["nomor_aju"] == after["nomor_aju"] == "00123"
+        unchanged = client.post(f"{path}/import", files=workbook([("M1", "H1", "C")])).json()
+        assert unchanged["unchanged"] == 1
+        admin_history = "/api/users/clearance-import-history"
+        label_history = "/api/users/label-import-history"
+        from tests.test_labels import workbook_bytes
+        label_result = client.post("/api/labels/import", files={"file": ("label.xlsx", workbook_bytes())}).json()
+        label_id = label_result["id"]
+        assert label_result["imported"] == 2
+        detail_path = f"/clearance-import-history/detail/{saved['id']}"
+        assert client.get(admin_history).status_code == 403
+        assert client.get(label_history).status_code == 403
+        assert client.get(f"{admin_history}/{saved['id']}").status_code == 403
+        assert client.get(detail_path, follow_redirects=False).headers["location"] == "/bgd/dashboard"
+        settings.admin_email = "developer@example.com"
+        settings.admin_password = "developer-test-password"
+        asyncio.run(client.app.state.auth_store.initialize())
+        admin = TestClient(client.app, base_url="https://testserver")
+        try:
+            assert admin.post("/api/auth/web-login", json={
+                "email": settings.admin_email, "password": settings.admin_password,
+            }).status_code == 200
+            global_items = admin.get(admin_history).json()["items"]
+            assert {row["warehouse"] for row in global_items} == {"cas", "bgd"}
+            assert {row["uploader_email"] for row in global_items} == {"cas@paratekno.com", "bgd@paratekno.com"}
+            filtered = admin.get(admin_history, params={
+                "warehouse": "bgd", "uploader_email": "BGD@", "filename": "clearance", "status": "saved",
+            }).json()
+            assert filtered["total"] == 3
+            assert all(row["warehouse"] == "bgd" and row["status"] == "saved" for row in filtered["items"])
+            assert admin.get(admin_history, params={"status": "invalid"}).status_code == 422
+            global_details = admin.get(f"{admin_history}/{saved['id']}").json()["items"]
+            assert [(row["row_number"], row["action"]) for row in global_details] == [(2, "inserted")]
+            assert admin.get(f"{admin_history}/{saved['id']}").json()["upload"]["filename"] == "clearance.xlsx"
+            assert admin.get(f"{admin_history}/missing").status_code == 404
+            label_items = admin.get(label_history).json()["items"]
+            assert [row["id"] for row in label_items] == [label_id]
+            assert admin.get(f"{admin_history}/{label_id}").status_code == 404
+            assert admin.get(f"/label-import-history/detail/{label_id}", follow_redirects=False).status_code == 200
+            assert admin.get(detail_path, follow_redirects=False).status_code == 200
+            assert admin.get(f"/cas{detail_path}", follow_redirects=False).headers["location"] == detail_path
+        finally:
+            admin.close()
         assert client.post(f"{path}/import", files=workbook([("M2", "H2", "A"), ("M3", "H3", "")])).status_code == 400
         assert client.get(path).json() == [{
             "mawb": "M1", "tglawb": "2026-11-10", "hawb": "H1", "nomor_aju": "00123",

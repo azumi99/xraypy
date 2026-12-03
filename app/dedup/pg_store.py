@@ -9,6 +9,9 @@ from collections.abc import Callable
 import asyncpg
 import numpy as np
 
+from ..clearance_audit import (
+    HEADER_COLUMNS, ROW_COLUMNS, audit_values, classify_label_rows, classify_rows, label_audit_key,
+)
 from ..config import Settings
 from ..warehouse import current_warehouse, warehouse_sql
 from .awb_table import contains, page_query, suggestion_query
@@ -148,25 +151,82 @@ class PgVectorStore(IdentityStore):
         )
         return row[0]
 
-    async def import_clearance_types(self, rows, *, pjt_code: str | None = None):
+    async def import_clearance_types(self, rows, duplicates, metadata, *, pjt_code=None, error=None):
         assert self._pool is not None
         warehouse = current_warehouse()
         async with self._pool.acquire() as conn, conn.transaction():
-            query = """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7)
-                   ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
-                       clearance_type=excluded.clearance_type,
-                       tglawb=COALESCE(excluded.tglawb, clearance_type.tglawb),
-                       nomor_aju=COALESCE(excluded.nomor_aju, clearance_type.nomor_aju),
-                       pjt_code=COALESCE(excluded.pjt_code, clearance_type.pjt_code)
-                   WHERE $8::text IS NULL OR clearance_type.pjt_code=$8"""
-            values = [(warehouse, *row, pjt_code) for row in sorted(rows)]
-            if pjt_code is None:
-                await conn.executemany(query, values)
-            else:
-                saved = await conn.fetchmany(query + " RETURNING 1", values)
-                if len(saved) != len(rows):
-                    raise ValueError("Impor dibatalkan. Ada data Clearance Type di luar kode PJT akun.")
+            existing = {}
+            if error is None:
+                # Keep the before snapshot consistent with concurrent imports and deletes.
+                await conn.execute("LOCK TABLE cv.clearance_type IN SHARE ROW EXCLUSIVE MODE")
+                records = await conn.fetch(
+                    """SELECT entry.mawb, entry.hawb, entry.clearance_type, entry.tglawb,
+                              entry.nomor_aju, entry.pjt_code
+                       FROM cv.clearance_type AS entry
+                       JOIN unnest($2::text[], $3::text[]) AS keys(mawb, hawb)
+                         USING (mawb, hawb)
+                       WHERE entry.warehouse=$1""",
+                    warehouse, [row[1] for row in rows], [row[2] for row in rows],
+                )
+                existing = {(row[0], row[1]): tuple(row)[2:] for row in records}
+            writes, audit = classify_rows(rows, duplicates, existing, pjt_code, error)
+            if writes:
+                await conn.executemany(
+                    """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7)
+                       ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
+                           clearance_type=excluded.clearance_type, tglawb=excluded.tglawb,
+                           nomor_aju=excluded.nomor_aju, pjt_code=excluded.pjt_code""",
+                    [(warehouse, *row) for row in writes],
+                )
+            return await self._write_import_audit(conn, metadata, audit, error)
+
+    @staticmethod
+    async def _write_import_audit(conn, metadata, audit, error, import_type="clearance"):
+        header, details, totals = audit_values(metadata, audit, error, import_type)
+        await conn.execute(
+            f"INSERT INTO cv.clearance_import_log ({HEADER_COLUMNS}) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)", *header,
+        )
+        if details:
+            await conn.executemany(
+                f"INSERT INTO cv.clearance_import_log_row ({ROW_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                details,
+            )
+        return totals
+
+    async def excel_import_history(self, email, offset, import_id=None, *, filters=None, import_type="clearance"):
+        scope = "import_type=$1 AND warehouse=$2 AND uploader_email=$3" if email is not None else "import_type=$1"
+        args = (import_type, current_warehouse(), email) if email is not None else (import_type,)
+        upload = None
+        if import_id is None:
+            params = list(args)
+
+            def bind(value):
+                params.append(value)
+                return f"${len(params)}"
+
+            conditions = filters.conditions(bind, contains) if filters else []
+            where = "WHERE " + " AND ".join([scope, *conditions])
+            args = params
+            table = "cv.clearance_import_log"
+            order = "uploaded_at DESC, id DESC"
+        else:
+            key = f"${len(args) + 1}"
+            upload = await self._runrow(
+                f"SELECT * FROM cv.clearance_import_log WHERE id={key} AND {scope}", *args, import_id,
+            )
+            if upload is None:
+                return {"items": [], "total": 0, "upload": None}
+            where = "WHERE import_id=$1"
+            args = (import_id,)
+            table = "cv.clearance_import_log_row"
+            order = "row_number, part"
+        total = (await self._runrow(f"SELECT count(*) FROM {table} {where}", *args))[0]
+        records = await self._run(
+            f"SELECT * FROM {table} {where} ORDER BY {order} LIMIT 20 OFFSET ${len(args) + 1}", *args, offset,
+        )
+        return {"items": [dict(row) for row in records], "total": total, "upload": dict(upload) if upload else None}
 
     async def list_labels(self, pjt_code=None):
         if pjt_code is not None:
@@ -221,20 +281,43 @@ class PgVectorStore(IdentityStore):
             "SELECT DISTINCT mawb FROM cv.label_print WHERE hawb=$1 ORDER BY mawb", hawb_number
         )]
 
-    async def import_labels(self, rows, pjt_code=None):
+    async def import_labels(self, rows, pjt_code=None, *, metadata=None, error=None):
         assert self._pool is not None
         inserted = updated = 0
-        async with self._pool.acquire() as conn, conn.transaction():
-            conn = _WarehouseConnection(conn)
+        async with self._pool.acquire() as raw, raw.transaction():
+            conn = _WarehouseConnection(raw)
+            if metadata is not None:
+                existing = {}
+                if error is None and rows:
+                    table = warehouse_sql("LOCK TABLE cv.label_print IN SHARE ROW EXCLUSIVE MODE")
+                    await raw.execute(table)
+                    keys = list({label_audit_key(row[1:]) for row in rows})
+                    records = await conn.fetch(
+                        """SELECT l.mawb, l.hawb, l.part, l.pcs_mawb, l.pcs_hawb, l.airlines_name, l.flight_no, l.route
+                           FROM cv.label_print AS l
+                           JOIN unnest($1::text[], $2::text[], $3::integer[]) AS keys(mawb, hawb, part)
+                             USING (mawb, hawb, part)
+                           WHERE COALESCE(l.pjt_code, '')=COALESCE($4::text, '')""",
+                        *zip(*keys), pjt_code,
+                    )
+                    existing = {tuple(row)[:3]: tuple(row)[3:] for row in records}
+                rows, audit = classify_label_rows(rows, existing, pjt_code, error)
+            query = """INSERT INTO cv.label_print
+                (mawb, pcs_mawb, hawb, pcs_hawb, part, airlines_name, flight_no, route, pjt_code)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                ON CONFLICT (mawb, hawb, part, COALESCE(pjt_code, '')) DO UPDATE SET
+                pcs_mawb=excluded.pcs_mawb, pcs_hawb=excluded.pcs_hawb,
+                airlines_name=excluded.airlines_name, flight_no=excluded.flight_no,
+                route=excluded.route, updated_at=now()"""
+            if metadata is not None:
+                if rows:
+                    await raw.executemany(warehouse_sql(query), [(*row, pjt_code) for row in rows])
+                totals = await self._write_import_audit(raw, metadata, audit, error, "label")
+                conflicts = totals["updated"] + totals["unchanged"] + totals["duplicates"]
+                return {**totals, "id": metadata[0], "imported": totals["inserted"],
+                        "changed": totals["updated"], "updated": conflicts, "skipped": conflicts}
             for row in rows:
-                created = await conn.fetchval("""INSERT INTO cv.label_print
-                    (mawb, pcs_mawb, hawb, pcs_hawb, part, airlines_name, flight_no, route, pjt_code)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                    ON CONFLICT (mawb, hawb, part, COALESCE(pjt_code, '')) DO UPDATE SET
-                    pcs_mawb=excluded.pcs_mawb, pcs_hawb=excluded.pcs_hawb,
-                    airlines_name=excluded.airlines_name, flight_no=excluded.flight_no,
-                    route=excluded.route, updated_at=now()
-                    RETURNING (xmax = 0)""", *row, pjt_code)
+                created = await conn.fetchval(query + " RETURNING (xmax = 0)", *row, pjt_code)
                 if created:
                     inserted += 1
                 else:

@@ -11,9 +11,10 @@ import AwbDetailPage from "./components/AwbDetailPage";
 import ClearanceTypeTab from "./components/ClearanceTypeTab";
 import LabelsTab from "./components/LabelsTab";
 import PrintLabelGuide from "./components/PrintLabelGuide";
-import { warehousePath } from "./routes";
+import { excelImportDetailId, excelImportPaths, warehousePath } from "./routes";
 import SettingsTab from "./components/SettingsTab";
 import UsersTab from "./components/UsersTab";
+import ExcelImportHistory from "./components/ExcelImportHistory";
 const DailyReportTab = lazy(() => import("./components/DailyReportTab"));
 const Dashboard = lazy(() => import("./components/Dashboard"));
 
@@ -191,19 +192,24 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
   const admin = user.role === "admin";
   const printOnly = user.role === "label_print";
   const requestedPath = warehousePath(currentPath, user.access);
+  const requestedPage = requestedPath.slice(user.access.length + 1);
   const labelsPath = warehousePath("/labels", user.access);
   const guidePath = `${labelsPath}/guide`;
   const clearancePath = warehousePath("/clearance-type", user.access);
   const menus = menusForUser(user);
-  const rolePath = admin ? warehousePath("/users", user.access) : printOnly ? ([guidePath, clearancePath].includes(requestedPath) ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPath.slice(user.access.length + 1))
+  const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPage)
     ? warehousePath("/dashboard", user.access)
-    : requestedPath === warehousePath("/users", user.access) ? warehousePath("/dashboard", user.access) : requestedPath;
-  const canonicalPath = user.menu_access == null || canOpenMenu(requestedPath.slice(user.access.length + 1), menus)
-    ? (user.menu_access == null ? rolePath : requestedPath)
-    : warehousePath(menus[0]?.path ?? "/no-access", user.access);
-  const path = canonicalPath.slice(user.access.length + 1);
+    : (requestedPage === "/users" || excelImportPaths.includes(`/${requestedPage.split("/")[1]}`))
+      ? warehousePath("/dashboard", user.access) : requestedPath;
+  const canOpenRequested = canOpenMenu(requestedPage, menus);
+  const defaultPage = menus[0]?.path ?? "/no-access";
+  const canonicalPath = admin
+    ? (canOpenRequested ? requestedPage : defaultPage)
+    : user.menu_access == null ? rolePath
+    : canOpenRequested ? requestedPath : warehousePath(defaultPage, user.access);
+  const path = admin ? canonicalPath : canonicalPath.slice(user.access.length + 1);
   const showingPrintGuide = path === "/labels/guide";
-  const navigate = (to) => navigateRoute(`/${user.access}${to}`);
+  const navigate = (to) => navigateRoute(admin ? to : `/${user.access}${to}`);
   useEffect(() => {
     if (canonicalPath !== currentPath) {
       window.history.replaceState({}, "", canonicalPath + window.location.search + window.location.hash);
@@ -214,6 +220,7 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
   const activePath = path === "/no-access" ? path : `/${tab}` in PAGE_TITLES ? `/${tab}` : "/live";
   const awbDetailMatch = path.match(/^\/awb\/(\d+)$/);
   const awbDetailId = awbDetailMatch ? Number(awbDetailMatch[1]) : null;
+  const importDetailId = excelImportDetailId(path);
   const [session, setSession] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => setMenuOpen(false), [currentPath]);
@@ -341,6 +348,9 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
             : <LabelsTab printOnly={printOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
           {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} readOnly={readOnly || (printOnly && !user.pjt_code)} canDownloadTemplate={!readOnly} />}
           {admin && activePath === "/users" && <UsersTab />}
+          {admin && excelImportPaths.includes(activePath) &&
+            <ExcelImportHistory key={activePath} global importId={importDetailId} labelImport={activePath === "/label-import-history"}
+              onOpenDetail={(id) => navigate(id ? `${activePath}/detail/${id}` : activePath)} />}
           {activePath === "/settings" && <SettingsTab warehouse={user.access} />}
           {awbDetailId && (
             <AwbDetailPage
