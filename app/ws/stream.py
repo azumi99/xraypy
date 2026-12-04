@@ -42,7 +42,7 @@ async def push_screen(ws: WebSocket, view: str) -> None:
     if view not in ("top", "side"):
         await ws.close(code=1008)
         return
-    if "/live" not in allowed_menus(user):
+    if user["role"] != "operator" or "/live" not in allowed_menus(user):
         await ws.close(code=1008)
         return
     token = warehouse_context.set(user["access"])

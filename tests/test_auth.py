@@ -296,7 +296,9 @@ def test_bc_account_has_warehouse_scoped_label_access(client, warehouse):
         assert client.post("/api/labels/import", files={"file": ("labels.xlsx", output.getvalue())}).json() == {"imported": 1}
     workbook.close()
     assert client.post("/api/labels/delete-many", json={"ids": [1]}).json() == {"deleted": 1}
-    assert client.get("/live", follow_redirects=False).headers["location"] == f"/{warehouse}/dashboard"
+    assert client.get(f"/{warehouse}/live", follow_redirects=False).status_code == 200
+    assert client.post("/api/sources", json={"view": "top", "kind": "synthetic"}).status_code == 403
+    assert client.post("/api/session/stop").status_code == 403
     opposite_crop = "/crops/other.png" if warehouse == "cas" else "/crops/cas/other.png"
     assert client.get(opposite_crop).status_code == 403
     with pytest.raises(WebSocketDisconnect):

@@ -3,7 +3,7 @@ import { excelImportDetailId, excelImportPaths } from "./routes";
 
 const TABS = [
   { path: "/dashboard", roles: ["operator", "bc"], label: "Dashboard", icon: <BoxIcon /> },
-  { path: "/live", roles: ["operator"], label: "Xray", icon: <VideoIcon /> },
+  { path: "/live", roles: ["operator", "bc"], label: "Xray", icon: <VideoIcon /> },
   { path: "/awb", roles: ["operator", "bc"], label: "Queue AWB", icon: <QueueIcon /> },
   { path: "/matrix", roles: ["operator", "bc"], label: "Matrix", icon: <TableIcon /> },
   { path: "/daily-report", roles: ["operator"], label: "Rekap Harian", icon: <DailyReportIcon /> },
@@ -25,7 +25,7 @@ export function grantableMenus(role = "operator") {
   if (role === "operator" || role === "admin") return menusForRole(role);
   if (role === "bc" || role === "label_print") {
     return TABS.filter(({ path }) => ["/dashboard", "/awb", "/matrix", "/labels", "/clearance-type"].includes(path)
-      || (role === "bc" && path === "/daily-report") || (role === "label_print" && path === "/settings"));
+      || (role === "bc" && ["/live", "/daily-report"].includes(path)) || (role === "label_print" && path === "/settings"));
   }
   return [];
 }

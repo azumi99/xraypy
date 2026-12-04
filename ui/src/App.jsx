@@ -200,7 +200,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const settingsPath = warehousePath("/settings", user.access);
   const menus = menusForUser(user);
   const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) || (user.pjt_code && requestedPath === settingsPath)
-    ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPage)
+    ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|live|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPage)
     ? warehousePath("/dashboard", user.access)
     : (requestedPage === "/users" || excelImportPaths.includes(`/${requestedPage.split("/")[1]}`))
       ? warehousePath("/dashboard", user.access) : requestedPath;
@@ -300,7 +300,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
               onClick={() => { setMenuOpen(false); navigate(t.path); }}
             >
               {t.icon}
-              <span className="lbl">{monitor && t.path === "/live" ? "Live Monitor" : t.label}</span>
+              <span className="lbl">{(monitor || readOnly) && t.path === "/live" ? "Live Monitor" : t.label}</span>
             </button>
           ))}
         </nav>
@@ -349,7 +349,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
               <>
                 <div className="text-muted text-xs font-bold uppercase tracking-[0.08em]">Xray Cargo</div>
                 <h2 className="m-0 text-[21px] font-extrabold tracking-tight">
-                  {monitor && activePath === "/live" ? "Live Monitor" : showingPrintGuide ? "Panduan Cetak Label" : PAGE_TITLES[activePath] ?? 'Xray Cargo'}
+                  {(monitor || readOnly) && activePath === "/live" ? "Live Monitor" : showingPrintGuide ? "Panduan Cetak Label" : PAGE_TITLES[activePath] ?? 'Xray Cargo'}
                 </h2>
               </>
             )}
@@ -362,7 +362,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
             connected={connected} waitingEventsAvailable={waitingEventsAvailable} />}
           {!monitor && liveAccess && <div hidden={activePath !== "/live"}>
             <LiveTab key={user.access} warehouse={user.access} frames={frames} session={session}
-              visible={activePath === "/live"} onSessionChange={refreshSession} onEvent={onEvent}
+              visible={activePath === "/live"} readOnly={readOnly} onSessionChange={refreshSession} onEvent={onEvent}
               connected={connected} waitingEventsAvailable={waitingEventsAvailable} />
           </div>}
           {activePath === "/awb" && !awbDetailId && (

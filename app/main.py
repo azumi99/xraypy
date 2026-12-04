@@ -246,6 +246,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     or path in {"/api/awb", "/api/awb/table", "/api/awb/table-suggestions",
                                 "/api/session/state", "/api/session/batches",
                                 "/api/sync/status", "/api/sync/photo", "/api/labels", "/api/labels/template"}
+                    or (path == "/api/awb/waiting" and "/live" in allowed_menus(user))
                     or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest|/xray-preview/(?:top|side))?", path)
                 )
                 allowed_post = request.method == "POST" and path in (
@@ -504,7 +505,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ):
             if not (account and account["role"] == "pjt_label_print" and full_path == f"{user['access']}/settings"):
                 return RedirectResponse(f"/{user['access']}/labels", headers={"Cache-Control": "no-store"})
-        if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|awb(?:/[0-9]+)?|matrix|labels(?:/guide)?", page):
+        if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|live|awb(?:/[0-9]+)?|matrix|labels(?:/guide)?", page):
             return RedirectResponse(f"/{user['access']}/dashboard", headers={"Cache-Control": "no-store"})
         return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
 
