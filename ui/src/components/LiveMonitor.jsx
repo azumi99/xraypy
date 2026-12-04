@@ -14,6 +14,7 @@ function FrameMonitorView({ view, title }) {
     let watchdog;
 
     function offline() {
+      clearTimeout(watchdog);
       context.clearRect(0, 0, element.width, element.height);
       setOnline(false);
     }
@@ -25,18 +26,18 @@ function FrameMonitorView({ view, title }) {
       socket = current;
       current.binaryType = "arraybuffer";
       current.onmessage = async ({ data }) => {
-        clearTimeout(watchdog);
-        watchdog = setTimeout(offline, 3500);
         try {
           if (!data.byteLength) {
             offline();
           } else {
             const bitmap = await createImageBitmap(new Blob([data], { type: "image/jpeg" }));
             try {
-              if (!active || socket !== current) return;
+              if (!active || socket !== current || current.readyState !== WebSocket.OPEN) return;
               if (element.width !== bitmap.width) element.width = bitmap.width;
               if (element.height !== bitmap.height) element.height = bitmap.height;
               context.drawImage(bitmap, 0, 0);
+              clearTimeout(watchdog);
+              watchdog = setTimeout(offline, 10000);
               setOnline(true);
             } finally {
               bitmap.close();
@@ -49,8 +50,6 @@ function FrameMonitorView({ view, title }) {
       };
       current.onclose = () => {
         if (!active) return;
-        clearTimeout(watchdog);
-        offline();
         retry = setTimeout(connect, 2000);
       };
     }

@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import logging
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -13,11 +14,14 @@ from .menu_access import allowed_menus
 from .security import current_session_user, same_origin, session_claims
 
 router = APIRouter(prefix="/live-monitor")
+logger = logging.getLogger(__name__)
 MEDIA_MTX = "http://127.0.0.1:8889"
 View = Literal["top", "side"]
 Warehouse = Literal["cas", "bgd"]
 MAX_FRAME_BYTES = 512 * 1024
-FRAME_EXPIRY = 3
+FRAME_EXPIRY = 8
+PUBLISH_IDLE_TIMEOUT = 15
+MESSAGE_TIMEOUT = 8
 
 
 class Preview:
@@ -56,23 +60,36 @@ async def publish_frames(ws: WebSocket, warehouse: Warehouse, view: View):
         return
     preview = _preview(ws, warehouse, view)
     await ws.accept()
-    last_frame = None
+    frames = 0
+    reason = "connection ended"
     try:
         while True:
-            frame = await asyncio.wait_for(ws.receive_bytes(), 10)
+            try:
+                message = await asyncio.wait_for(ws.receive(), PUBLISH_IDLE_TIMEOUT)
+            except TimeoutError:
+                reason = "no frame received"
+                await ws.close(code=1001)
+                return
+            if message["type"] == "websocket.disconnect":
+                reason = f"peer disconnected ({message.get('code', 1005)})"
+                return
+            frame = message.get("bytes") or b""
             if len(frame) > MAX_FRAME_BYTES or not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
+                reason = f"invalid JPEG ({len(frame)} bytes)"
                 await ws.close(code=1003)
                 return
             preview.update(frame)
-            last_frame = frame
-            await ws.send_text("ok")
-    except WebSocketDisconnect:
-        pass
-    except TimeoutError:
-        await ws.close(code=1001)
+            frames += 1
+            try:
+                await asyncio.wait_for(ws.send_text("ok"), MESSAGE_TIMEOUT)
+            except TimeoutError:
+                reason = "publisher acknowledgement timed out"
+                await ws.close(code=1001)
+                return
+    except WebSocketDisconnect as exc:
+        reason = f"peer disconnected ({exc.code})"
     finally:
-        if last_frame is not None and preview.frame is last_frame:
-            preview.update(b"")
+        logger.info("Live Monitor publisher %s/%s closed after %d frames: %s", warehouse, view, frames, reason)
 
 
 @router.websocket("/frames/watch/{view}")
@@ -103,8 +120,8 @@ async def watch_frames(ws: WebSocket, view: View):
                 except TimeoutError:
                     if frame:
                         continue
-            await asyncio.wait_for(ws.send_bytes(frame), 5)
-            if await asyncio.wait_for(ws.receive_text(), 5) != "ok":
+            await asyncio.wait_for(ws.send_bytes(frame), MESSAGE_TIMEOUT)
+            if await asyncio.wait_for(ws.receive_text(), MESSAGE_TIMEOUT) != "ok":
                 await ws.close(code=1008)
                 return
             previous = frame
