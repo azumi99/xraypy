@@ -876,3 +876,25 @@ def test_monitor_lifespan_does_not_initialize_capture_or_embedder(tmp_path, monk
             assert monitor.post("/api/auth/web-login", json=credentials).status_code == 200
             assert monitor.get("/api/session/state").json()["mode"] == "monitor"
             assert monitor.get("/api/health").json()["model"] is None
+
+
+def test_multiple_warehouse_switch_uses_operator_permissions(client):
+    store = client.app.state.auth_store
+    email = "bambang@paratekno.com"
+    password = "warehouse-test-password"
+    assert asyncio.run(store.create_user(email, "cas", "operator", password))
+    with store.sqlite:
+        store.sqlite.execute(
+            "UPDATE auth_users SET role='multiple_warehouse', access='all' WHERE email=?",
+            (email,),
+        )
+    session = client.post("/api/auth/web-login", json={"email": email, "password": password})
+    assert session.json()["user"]["warehouses"] == ["cas", "bgd"]
+    original = client.cookies.get("cv_session")
+    assert client.post("/api/auth/warehouse", json={"warehouse": "bgd"}).json()["user"]["access"] == "bgd"
+    assert client.get("/api/auth/session").json()["user"]["access"] == "bgd"
+    assert client.post("/api/auth/warehouse", json={"warehouse": "cas"}).json()["user"]["access"] == "cas"
+    client.cookies.set("cv_session", original, domain="testserver.local", path="/")
+    assert client.get("/api/auth/session").json()["authenticated"] is False
+    assert client.post("/api/auth/login", json={"email": "cas@paratekno.com", "password": "admin123"}).status_code == 200
+    assert client.post("/api/auth/warehouse", json={"warehouse": "bgd"}).status_code == 403

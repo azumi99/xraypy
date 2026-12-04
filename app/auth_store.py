@@ -47,30 +47,38 @@ class AuthStore:
             self.sqlite = sqlite3.connect(self.settings.sqlite_path, check_same_thread=False)
             schema = """CREATE TABLE IF NOT EXISTS auth_users (
                 email TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
-                access TEXT NOT NULL CHECK (access IN ('cas', 'bgd')),
-                role TEXT NOT NULL DEFAULT 'operator' CHECK (role IN ('operator', 'bc', 'label_print', 'admin', 'pjt_label_print')),
-                active BOOLEAN NOT NULL DEFAULT TRUE, session_version INTEGER NOT NULL DEFAULT 0, pjt_code TEXT, menu_access TEXT
+                access TEXT NOT NULL CHECK (access IN ('cas', 'bgd', 'all')),
+                role TEXT NOT NULL DEFAULT 'operator' CHECK (role IN ('operator', 'bc', 'label_print', 'admin', 'pjt_label_print', 'multiple_warehouse')),
+                active BOOLEAN NOT NULL DEFAULT TRUE, session_version INTEGER NOT NULL DEFAULT 0, pjt_code TEXT, menu_access TEXT,
+                CHECK ((role = 'multiple_warehouse') = (access = 'all'))
             )"""
             with self.sqlite:
                 self.sqlite.execute("BEGIN")
                 self.sqlite.execute(schema)
                 existing = self.sqlite.execute("SELECT sql FROM sqlite_master WHERE name='auth_users'").fetchone()[0]
-                if "pjt_label_print" not in existing:
+                if "'all'" not in existing:
                     columns = {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}
                     fields = {
                         "role": "'operator'", "active": "TRUE", "session_version": "0", "pjt_code": "NULL",
+                        "menu_access": "NULL",
                     }
                     values = ", ".join(field if field in columns else default for field, default in fields.items())
+                    old_role = "role" if "role" in columns else fields["role"]
                     self.sqlite.execute("ALTER TABLE auth_users RENAME TO auth_users_previous")
                     self.sqlite.execute(schema)
                     self.sqlite.execute(
                         "INSERT INTO auth_users "
-                        "(email, password_hash, access, role, active, session_version, pjt_code) "
-                        f"SELECT email, password_hash, access, {values} FROM auth_users_previous"
+                        "(email, password_hash, access, role, active, session_version, pjt_code, menu_access) "
+                        f"SELECT email, password_hash, CASE WHEN {old_role}='multiple_warehouse' THEN 'all' ELSE access END, {values} FROM auth_users_previous"
                     )
                     self.sqlite.execute("DROP TABLE auth_users_previous")
-                if "menu_access" not in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:
-                    self.sqlite.execute("ALTER TABLE auth_users ADD COLUMN menu_access TEXT")
+                    self.sqlite.execute(
+                        """UPDATE auth_users
+                           SET role='multiple_warehouse', access='all'
+                           WHERE (email='bambang@paratekno.com' AND role='operator') OR role='multiple_warehouse'"""
+                    )
+                if "warehouse_roles" in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:
+                    self.sqlite.execute("ALTER TABLE auth_users DROP COLUMN warehouse_roles")
                 self.sqlite.executemany("INSERT OR IGNORE INTO auth_users (email, password_hash, access, role) VALUES (?, ?, ?, ?)", users)
         else:
             async with self.store._pool.acquire() as conn:
@@ -92,12 +100,12 @@ class AuthStore:
     async def list_users(self):
         if self.sqlite is not None:
             rows = self.sqlite.execute("SELECT email, access, role, active, pjt_code, menu_access FROM auth_users ORDER BY email").fetchall()
-            return [{"email": email, "access": access, "role": "label_print" if role == "pjt_label_print" else role, "active": bool(active), **({"pjt_code": pjt_code} if pjt_code else {}), **({"menu_access": json.loads(menus)} if menus is not None else {})}
+            return [{"email": email, "access": access, "role": "label_print" if role == "pjt_label_print" else role, "active": bool(active), **({"pjt_code": pjt_code} if pjt_code else {}), **({"menu_access": json.loads(menus)} if menus is not None else {}), **({"warehouses": ["cas", "bgd"]} if role == "multiple_warehouse" else {})}
                     for email, access, role, active, pjt_code, menus in rows]
         async with self.store._pool.acquire() as conn:
-            return [{key: value for key, value in row.items() if key not in ("pjt_code", "menu_access") or value is not None}
+            return [{key: value for key, value in row.items() if key not in ("pjt_code", "menu_access", "warehouses" ) or value is not None}
                     for row in await conn.fetch(
-                "SELECT email, access, CASE WHEN role='pjt_label_print' THEN 'label_print' ELSE role END AS role, active, pjt_code, menu_access FROM cv.auth_users ORDER BY email"
+                "SELECT email, access, CASE WHEN role='pjt_label_print' THEN 'label_print' ELSE role END AS role, active, pjt_code, menu_access, CASE WHEN role='multiple_warehouse' THEN ARRAY['cas', 'bgd'] END AS warehouses FROM cv.auth_users ORDER BY email"
             )]
 
     async def list_pjt_codes(self, access):

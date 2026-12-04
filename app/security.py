@@ -55,14 +55,23 @@ def session_claims(connection) -> dict | None:
         return None
 
 
+def warehouse_user(user, warehouse):
+    if user.get("account_role", user["role"]) == "multiple_warehouse" and warehouse in ("cas", "bgd"):
+        return {**user, "access": warehouse, "role": "operator", "account_role": "multiple_warehouse"}
+    return user if warehouse == user["access"] else None
+
+
 async def current_session_user(connection, claims):
     if not claims:
         return None
     user = await connection.app.state.auth_store.get(claims["sub"])
     if not user or not user["active"] or user["session_version"] != claims.get("ver", 0):
         return None
+    user = warehouse_user(user, claims["access"])
+    if user is None:
+        return None
     expected_role = "label_print:pjt" if user["role"] == "pjt_label_print" else user["role"]
-    if user["access"] != claims["access"] or expected_role != claims.get("role", "operator"):
+    if expected_role != claims.get("role", "operator"):
         return None
     return user
 
@@ -83,6 +92,8 @@ def public_user(user: dict) -> dict:
         result["pjt_code"] = user["pjt_code"]
     if user.get("menu_access") is not None:
         result["menu_access"] = user["menu_access"]
+    if user.get("account_role") == "multiple_warehouse":
+        result["warehouses"] = ["cas", "bgd"]
     return result
 
 

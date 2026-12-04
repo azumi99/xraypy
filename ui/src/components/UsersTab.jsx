@@ -6,7 +6,7 @@ import Badge from "./Badge";
 import TableWorkspace from "./TableWorkspace";
 
 const EMPTY_USER = { email: "", access: "cas", role: "operator", active: true, password: "", pjt_code: "" };
-const ROLE_LABELS = { admin: "Admin global", operator: "Operator", bc: "Bea Cukai", label_print: "Print Label" };
+const ROLE_LABELS = { admin: "Admin global", operator: "Operator", bc: "Bea Cukai", label_print: "Print Label", multiple_warehouse: "multiple_warehouse" };
 
 export default function UsersTab() {
   const [users, setUsers] = useState([]);
@@ -37,7 +37,7 @@ export default function UsersTab() {
     setBusy(true);
     setError("");
     const { email, role, access, active, password, menu_access = null } = draft;
-    const pjt_code = role === "label_print" || role === "operator" ? draft.pjt_code || null : undefined;
+    const pjt_code = ["label_print", "operator", "multiple_warehouse"].includes(role) ? draft.pjt_code || null : undefined;
     try {
       const response = await fetch(editing ? `/api/users/${encodeURIComponent(email)}` : "/api/users", {
         method: editing ? "PUT" : "POST",
@@ -74,18 +74,24 @@ export default function UsersTab() {
             <input className="field mt-1" type="password" autoComplete="new-password" value={draft.password}
               required={!editing} minLength={12} maxLength={128}
               onChange={(event) => setDraft({ ...draft, password: event.target.value })} /></label>
-          <label>Warehouse<select className="field mt-1" value={draft.access}
+          <label>Warehouse<select className="field mt-1" value={draft.access} disabled={draft.role === "multiple_warehouse"}
             onChange={(event) => setDraft({ ...draft, access: event.target.value })}>
-            <option value="cas">CAS</option><option value="bgd">BGD</option>
+            {draft.role === "multiple_warehouse" ? <option value="all">CAS dan BGD</option> : <>
+              <option value="cas">CAS</option><option value="bgd">BGD</option>
+            </>}
           </select></label>
           <label>Role<select className="field mt-1" value={draft.role}
-            onChange={(event) => setDraft({ ...draft, role: event.target.value, menu_access: null })}>
-            {["operator", "bc", "label_print"].map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
+            onChange={(event) => {
+                const role = event.target.value;
+                const access = role === "multiple_warehouse" ? "all" : draft.access === "all" ? "cas" : draft.access;
+                setDraft({ ...draft, role, access, menu_access: null });
+              }}>
+            {["operator", "bc", "label_print", "multiple_warehouse"].map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
           </select></label>
-          {(draft.role === "label_print" || draft.role === "operator") && <label>Kode PJT
+          {(["label_print", "operator", "multiple_warehouse"].includes(draft.role)) && <label>Kode PJT
             <select className="field mt-1" value={draft.pjt_code ?? ""} required={draft.role === "label_print"}
               onChange={(event) => setDraft({ ...draft, pjt_code: event.target.value })}>
-              <option value="">{draft.role === "operator" ? "Tanpa kode PJT" : "Pilih kode PJT"}</option>
+              <option value="">{draft.role !== "label_print" ? "Tanpa kode PJT" : "Pilih kode PJT"}</option>
               {draft.pjt_code && !PJT_COMPANIES.some(([code]) => code === draft.pjt_code) &&
                 <option value={draft.pjt_code}>{draft.pjt_code} (kode akun saat ini)</option>}
               {PJT_COMPANIES.map(([code, company]) =>
@@ -98,7 +104,7 @@ export default function UsersTab() {
           {(draft.role === "bc" || draft.role === "label_print") &&
             <p className="muted text-xs">Menu tambahan memberikan akses baca.</p>}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {grantableMenus(draft.role).map(({ path, label }) => (
+            {grantableMenus(draft.role === "multiple_warehouse" ? "operator" : draft.role).map(({ path, label }) => (
               <label key={path} className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={draft.menu_access?.includes(path) ?? menusForRole(draft.role).some((menu) => menu.path === path)}
                   onChange={(event) => {
@@ -128,9 +134,9 @@ export default function UsersTab() {
             <th scope="col">PJT</th><th scope="col">Status</th><th scope="col">Aksi</th></tr></thead>
           <tbody>
             {users.map((user) => {
-              const menus = menusForUser(user);
+              const menus = menusForUser({ ...user, role: user.role === "multiple_warehouse" ? "operator" : user.role });
               return <tr key={user.email}>
-              <td>{user.email}</td><td>{user.role === "admin" ? "CAS dan BGD" : user.access.toUpperCase()}</td>
+              <td>{user.email}</td><td>{user.role === "admin" || user.warehouses?.length > 1 ? "CAS dan BGD" : user.access.toUpperCase()}</td>
               <td>{ROLE_LABELS[user.role]}</td>
               <td><div className="flex min-w-52 max-w-sm flex-wrap gap-1.5">
                 {user.active

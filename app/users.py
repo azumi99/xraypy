@@ -15,22 +15,26 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 
 class UserAccess(BaseModel):
-    access: Literal["bgd", "cas"]
-    role: Literal["operator", "bc", "label_print"]
+    access: Literal["bgd", "cas", "all"]
+    role: Literal["operator", "bc", "label_print", "multiple_warehouse"]
 
     pjt_code: str | None = None
     menu_access: list[str] | None = Field(default=None, max_length=8)
 
     @model_validator(mode="after")
     def validate_pjt(self):
+        if self.role == "multiple_warehouse":
+            self.access = "all"
+        elif self.access == "all":
+            raise ValueError("Pilih CAS atau BGD untuk role ini.")
         if self.role == "label_print" and not self.pjt_code:
             raise ValueError("Kode PJT wajib untuk akun Print Label")
-        if self.role in ("operator", "label_print") and self.pjt_code:
+        if self.role in ("operator", "label_print", "multiple_warehouse") and self.pjt_code:
             self.pjt_code = normalize_pjt_code(self.pjt_code)
         else:
             self.pjt_code = None
         if self.menu_access is not None:
-            allowed = GRANTABLE_MENUS[self.role]
+            allowed = GRANTABLE_MENUS["operator" if self.role == "multiple_warehouse" else self.role]
             if any(menu not in allowed for menu in self.menu_access):
                 raise ValueError("Menu ini tidak bisa diberikan ke role akun")
             self.menu_access = [menu for menu in allowed if menu in self.menu_access]
@@ -114,8 +118,10 @@ async def update_user(email: str, body: UpdateUser, request: Request):
     ):
         raise HTTPException(404, "Akun yang bisa dikelola tidak ditemukan")
     saved = await store.get(email)
+    multiple = saved["role"] == "multiple_warehouse"
     return {
-        "email": email, "access": saved["access"], "role": body.role, "active": bool(saved["active"]),
+        "email": email, "access": saved["access"], "role": saved["role"] if multiple else body.role, "active": bool(saved["active"]),
         **({"pjt_code": saved["pjt_code"]} if saved["pjt_code"] else {}),
         **({"menu_access": saved["menu_access"]} if saved["menu_access"] is not None else {}),
+        **({"warehouses": ["cas", "bgd"]} if multiple else {}),
     }

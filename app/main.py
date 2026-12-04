@@ -8,7 +8,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -45,6 +45,7 @@ from .security import (
     require_operator,
     same_origin,
     session_claims,
+    warehouse_user,
 )
 from .sources import SourceManager
 from .warehouse import warehouse_context
@@ -52,6 +53,10 @@ from .warehouse import warehouse_context
 logger = logging.getLogger(__name__)
 
 UI_DIST = Path(__file__).parent.parent / "ui" / "dist"
+
+
+class WarehouseSelection(BaseModel):
+    warehouse: Literal["cas", "bgd"]
 
 
 class Login(BaseModel):
@@ -246,7 +251,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     response = await call_next(request)
                 finally:
                     warehouse_context.reset(context_token)
-                if claims["exp"] - time.time() < REFRESH_AFTER:
+                if path != "/api/auth/warehouse" and claims["exp"] - time.time() < REFRESH_AFTER:
                     # Sliding refresh: sesi aktif tidak pernah kedaluwarsa;
                     # masa berlaku mutlak tetap 3 bulan per token.
                     token, fresh = issue_session(settings, session_user)
@@ -260,6 +265,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def auth_session(request: Request):
         user = request.state.validated_user
         return JSONResponse({"authenticated": user is not None, "user": user}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/auth/warehouse")
+    async def switch_warehouse(request: Request, body: WarehouseSelection):
+        claims = session_claims(request)
+        user = await current_session_user(request, claims)
+        selected = warehouse_user(user, body.warehouse) if user and user.get("account_role") == "multiple_warehouse" else None
+        if not selected:
+            raise HTTPException(403, "Akses gudang tidak tersedia.")
+        token, _ = issue_session(settings, selected)
+        app.state.revoked_jtis.add(claims["jti"])
+        response = JSONResponse({"authenticated": True, "user": public_user(selected)}, headers={"Cache-Control": "no-store"})
+        response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+                            samesite="strict", secure=request.url.scheme == "https", path="/")
+        return response
 
     @app.get("/api/auth/captcha")
     async def login_captcha():
@@ -310,6 +329,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = await app.state.auth_store.get(body.email.strip().lower())
         if not user or not user["active"] or not await asyncio.to_thread(verify_password, body.password, user["password_hash"]):
             return JSONResponse({"detail": "invalid credentials"}, status_code=401)
+        user = warehouse_user(user, "cas" if user["access"] == "all" else user["access"])
+        if not user:
+            return JSONResponse({"detail": "warehouse access unavailable"}, status_code=403)
         if not web and user.get("role") != "operator":
             return JSONResponse({"detail": "Login mobile hanya untuk operator."}, status_code=403)
         token, _claims = issue_session(settings, user)

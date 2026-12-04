@@ -221,6 +221,24 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
   const awbDetailMatch = path.match(/^\/awb\/(\d+)$/);
   const awbDetailId = awbDetailMatch ? Number(awbDetailMatch[1]) : null;
   const importDetailId = excelImportDetailId(path);
+  const [switchingWarehouse, setSwitchingWarehouse] = useState(false);
+  const [warehouseError, setWarehouseError] = useState("");
+  async function switchWarehouse(warehouse) {
+    setSwitchingWarehouse(true);
+    setWarehouseError("");
+    try {
+      const response = await fetch("/api/auth/warehouse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ warehouse }),
+      });
+      if (!response.ok) throw new Error("Gudang gagal diganti.");
+      window.location.assign(warehousePath(path, warehouse));
+    } catch {
+      setWarehouseError("Gudang gagal diganti. Coba lagi.");
+      setSwitchingWarehouse(false);
+    }
+  }
   const [session, setSession] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => setMenuOpen(false), [currentPath]);
@@ -288,6 +306,14 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
             <div className="sidebar-account-heading"><span>{admin ? "ADMIN GLOBAL" : printOnly ? "PRINT LABEL" : readOnly ? "BEA CUKAI" : "AKUN OPERATOR"}</span><span className="sidebar-warehouse">{admin ? "CAS / BGD" : user.access.toUpperCase()}</span></div>
             {printOnly && user.pjt_code && <span className="sidebar-email">Kode PJT {user.pjt_code}</span>}
             <span className="sidebar-email">{user.email}</span>
+            {user.warehouses?.length > 1 && <label className="mt-3 block text-xs font-bold">
+              Gudang aktif
+              <select className="field mt-1" value={user.access} disabled={switchingWarehouse}
+                onChange={(event) => void switchWarehouse(event.target.value)}>
+                {user.warehouses.map((warehouse) => <option key={warehouse} value={warehouse}>{warehouse.toUpperCase()}</option>)}
+              </select>
+            </label>}
+            {warehouseError && <p role="alert" className="source-error">{warehouseError}</p>}
             <button type="button" className="sidebar-logout" onClick={onLogout} disabled={logoutPending}>{logoutPending ? "Memuat..." : "Logout"}</button>
             {logoutError && <p role="alert" className="text-sm text-red-400">{logoutError}</p>}
           </div>
