@@ -69,7 +69,7 @@ class CaptureConfig(BaseModel):
     source: str = "0"
     width: int = 1920
     height: int = 1080
-    fps: int = 30
+    fps: int = 20
     # per-POV source: "screen" (share dari browser) | "camera:<index>" | "synthetic"
     # (lapangan: tampak atas & samping masing-masing dari 1 kamera HDMI capture)
     top_source: str = "screen"
