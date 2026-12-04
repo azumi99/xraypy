@@ -13,6 +13,7 @@ import LabelsTab from "./components/LabelsTab";
 import PrintLabelGuide from "./components/PrintLabelGuide";
 import { excelImportDetailId, excelImportPaths, warehousePath } from "./routes";
 import SettingsTab from "./components/SettingsTab";
+import AccountSettings from "./components/AccountSettings";
 import UsersTab from "./components/UsersTab";
 import ExcelImportHistory from "./components/ExcelImportHistory";
 const DailyReportTab = lazy(() => import("./components/DailyReportTab"));
@@ -183,10 +184,10 @@ export default function App() {
       </form>
     </main>
   );
-  return <AuthenticatedApp user={auth} onLogout={logout} logoutError={error} logoutPending={pending} />;
+  return <AuthenticatedApp user={auth} onAccountChanged={setAuth} onLogout={logout} logoutError={error} logoutPending={pending} />;
 }
 
-function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
+function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logoutPending }) {
   const [currentPath, navigateRoute] = usePathRoute();
   const readOnly = user.role === "bc";
   const admin = user.role === "admin";
@@ -196,8 +197,10 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
   const labelsPath = warehousePath("/labels", user.access);
   const guidePath = `${labelsPath}/guide`;
   const clearancePath = warehousePath("/clearance-type", user.access);
+  const settingsPath = warehousePath("/settings", user.access);
   const menus = menusForUser(user);
-  const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPage)
+  const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) || (user.pjt_code && requestedPath === settingsPath)
+    ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPage)
     ? warehousePath("/dashboard", user.access)
     : (requestedPage === "/users" || excelImportPaths.includes(`/${requestedPage.split("/")[1]}`))
       ? warehousePath("/dashboard", user.access) : requestedPath;
@@ -377,7 +380,10 @@ function AuthenticatedApp({ user, onLogout, logoutError, logoutPending }) {
           {admin && excelImportPaths.includes(activePath) &&
             <ExcelImportHistory key={activePath} global importId={importDetailId} labelImport={activePath === "/label-import-history"}
               onOpenDetail={(id) => navigate(id ? `${activePath}/detail/${id}` : activePath)} />}
-          {activePath === "/settings" && <SettingsTab warehouse={user.access} />}
+          {activePath === "/settings" && <div className="settings-page">
+            <AccountSettings email={user.email} onChanged={onAccountChanged} />
+            {!printOnly && <SettingsTab warehouse={user.access} />}
+          </div>}
           {awbDetailId && (
             <AwbDetailPage
               key={user.access}

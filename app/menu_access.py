@@ -7,14 +7,14 @@ ROLE_MENUS = {
     "operator": ("/dashboard", "/live", "/awb", "/matrix", "/daily-report", "/labels", "/clearance-type", "/settings"),
     "bc": ("/dashboard", "/awb", "/matrix", "/labels"),
     "label_print": ("/labels", "/clearance-type"),
-    "pjt_label_print": ("/labels", "/clearance-type"),
+    "pjt_label_print": ("/labels", "/clearance-type", "/settings"),
 }
 READ_ONLY_MENUS = ("/dashboard", "/awb", "/matrix", "/labels", "/clearance-type")
 GRANTABLE_MENUS = {
     **ROLE_MENUS,
     "bc": (*READ_ONLY_MENUS, "/daily-report"),
     "label_print": READ_ONLY_MENUS,
-    "pjt_label_print": READ_ONLY_MENUS,
+    "pjt_label_print": (*READ_ONLY_MENUS, "/settings"),
 }
 DATA_MENUS = {"/dashboard", "/live", "/awb", "/matrix"}
 AWB_READ_MENUS = {"/dashboard", "/awb", "/matrix"}
@@ -93,7 +93,10 @@ def api_allowed(path, method, menus):
 
 def granted_read_allowed(path, method, user):
     """Provide the read endpoints used by newly granted operational menus."""
-    if user.get("menu_access") is None or not api_allowed(path, method, allowed_menus(user)):
+    menus = allowed_menus(user)
+    if user.get("role") in ("label_print", "pjt_label_print"):
+        menus = tuple(menu for menu in menus if menu != "/settings")
+    if user.get("menu_access") is None or not api_allowed(path, method, menus):
         return False
     if method == "POST":
         return path == "/api/awb/matrix/export"

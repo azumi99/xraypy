@@ -7,6 +7,8 @@ import json
 import secrets
 import sqlite3
 
+import asyncpg
+
 
 def hash_password(password: str) -> str:
     salt = secrets.token_hex(16)
@@ -79,10 +81,44 @@ class AuthStore:
                     )
                 if "warehouse_roles" in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:
                     self.sqlite.execute("ALTER TABLE auth_users DROP COLUMN warehouse_roles")
-                self.sqlite.executemany("INSERT OR IGNORE INTO auth_users (email, password_hash, access, role) VALUES (?, ?, ?, ?)", users)
+                if "original_email" not in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:
+                    self.sqlite.execute("ALTER TABLE auth_users ADD COLUMN original_email TEXT")
+                self.sqlite.executemany(
+                    "INSERT OR IGNORE INTO auth_users (email, password_hash, access, role) "
+                    "SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM auth_users WHERE original_email=?)",
+                    [(*user, user[0]) for user in users],
+                )
         else:
-            async with self.store._pool.acquire() as conn:
-                await conn.executemany("INSERT INTO cv.auth_users (email, password_hash, access, role) VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING", users)
+            async with self.store._pool.acquire() as conn, conn.transaction():
+                await conn.execute("LOCK TABLE cv.auth_users IN SHARE ROW EXCLUSIVE MODE")
+                await conn.executemany(
+                    "INSERT INTO cv.auth_users (email, password_hash, access, role) "
+                    "SELECT $1, $2, $3, $4 WHERE NOT EXISTS (SELECT 1 FROM cv.auth_users WHERE original_email=$1) "
+                    "ON CONFLICT (email) DO NOTHING", users,
+                )
+
+    async def change_credentials(self, user, email, password):
+        hashed = await asyncio.to_thread(hash_password, password) if password else None
+        try:
+            if self.sqlite is not None:
+                with self.sqlite:
+                    return self.sqlite.execute(
+                        """UPDATE auth_users SET original_email=CASE WHEN email<>? THEN COALESCE(original_email,email) ELSE original_email END,
+                           email=?, password_hash=COALESCE(?,password_hash), session_version=session_version+1
+                           WHERE email=? AND session_version=? AND active""",
+                        (email, email, hashed, user["email"], user["session_version"]),
+                    ).rowcount == 1
+            async with self.store._pool.acquire() as conn, conn.transaction():
+                if email != user["email"]:
+                    await conn.execute("LOCK TABLE cv.auth_users IN SHARE ROW EXCLUSIVE MODE")
+                return await conn.fetchval(
+                    """UPDATE cv.auth_users SET original_email=CASE WHEN email<>$1 THEN COALESCE(original_email,email) ELSE original_email END,
+                       email=$1, password_hash=COALESCE($2,password_hash), session_version=session_version+1
+                       WHERE email=$3 AND session_version=$4 AND active RETURNING email""",
+                    email, hashed, user["email"], user["session_version"],
+                ) is not None
+        except (sqlite3.IntegrityError, asyncpg.UniqueViolationError) as exc:
+            raise ValueError("Email sudah terdaftar.") from exc
 
     async def get(self, email):
         if self.sqlite is not None:

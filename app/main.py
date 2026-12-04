@@ -14,7 +14,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from .auth_store import AuthStore, verify_password
 from .awb.router import router as awb_router
@@ -66,6 +66,22 @@ class Login(BaseModel):
 
 class WebLogin(Login):
     captcha_token: str = ""
+
+
+class AccountCredentials(BaseModel):
+    email: str | None = Field(None, max_length=254)
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str | None = Field(None, min_length=12, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value):
+        if value is None:
+            return None
+        value = value.strip().lower()
+        if not re.fullmatch(r"[^\s/@]+@[^\s/@]+\.[^\s/@]+", value):
+            raise ValueError("Email tidak valid.")
+        return value
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -176,6 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.revoked_jtis: set[str] = set()
     login_limiter = LoginRateLimiter()
+    credentials_limiter = LoginRateLimiter()
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -251,7 +268,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     response = await call_next(request)
                 finally:
                     warehouse_context.reset(context_token)
-                if path != "/api/auth/warehouse" and claims["exp"] - time.time() < REFRESH_AFTER:
+                if path not in ("/api/auth/warehouse", "/api/auth/credentials", "/api/auth/logout") and claims["exp"] - time.time() < REFRESH_AFTER:
                     # Sliding refresh: sesi aktif tidak pernah kedaluwarsa;
                     # masa berlaku mutlak tetap 3 bulan per token.
                     token, fresh = issue_session(settings, session_user)
@@ -278,6 +295,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response = JSONResponse({"authenticated": True, "user": public_user(selected)}, headers={"Cache-Control": "no-store"})
         response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
                             samesite="strict", secure=request.url.scheme == "https", path="/")
+        return response
+
+    @app.post("/api/auth/credentials")
+    async def change_credentials(request: Request, body: AccountCredentials):
+        claims = session_claims(request)
+        user = await current_session_user(request, claims)
+        if not user or user["role"] not in ("operator", "pjt_label_print") or "/settings" not in allowed_menus(user):
+            raise HTTPException(403, "Akses pengaturan akun tidak tersedia.")
+        email = body.email or user["email"]
+        if email == user["email"] and not body.new_password:
+            raise HTTPException(400, "Isi email baru atau password baru.")
+        wait = credentials_limiter.retry_after(request.client.host if request.client else "unknown", user["email"])
+        if wait:
+            raise HTTPException(429, "Terlalu banyak percobaan. Coba lagi nanti.", headers={"Retry-After": str(wait)})
+        if not await asyncio.to_thread(verify_password, body.current_password, user["password_hash"]):
+            raise HTTPException(403, "Password saat ini salah.")
+        try:
+            changed = await app.state.auth_store.change_credentials(user, email, body.new_password)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not changed:
+            raise HTTPException(409, "Akun sudah berubah. Masuk kembali lalu coba lagi.")
+        updated = {**user, "email": email, "session_version": user["session_version"] + 1}
+        token, _ = issue_session(settings, updated)
+        app.state.revoked_jtis.add(claims["jti"])
+        result = public_user(updated)
+        if settings.live_mirror.mode == "monitor":
+            result["live_monitor"] = True
+        response = JSONResponse({"authenticated": True, "user": result}, headers={"Cache-Control": "no-store"})
+        response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https", path="/")
         return response
 
     @app.get("/api/auth/captcha")
@@ -454,7 +502,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user and user.get("role") == "label_print" and full_path not in (
             f"{user['access']}/labels", f"{user['access']}/labels/guide", f"{user['access']}/clearance-type",
         ):
-            return RedirectResponse(f"/{user['access']}/labels", headers={"Cache-Control": "no-store"})
+            if not (account and account["role"] == "pjt_label_print" and full_path == f"{user['access']}/settings"):
+                return RedirectResponse(f"/{user['access']}/labels", headers={"Cache-Control": "no-store"})
         if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|awb(?:/[0-9]+)?|matrix|labels(?:/guide)?", page):
             return RedirectResponse(f"/{user['access']}/dashboard", headers={"Cache-Control": "no-store"})
         return FileResponse(index_file, headers={"Cache-Control": "no-cache"})

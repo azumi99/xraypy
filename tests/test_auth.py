@@ -455,7 +455,7 @@ def test_global_admin_manages_users_and_invalidates_previous_sessions(client):
     assert operator.post("/api/awb/matrix/export", json={"format": "xlsx", "rows": []}).status_code == 200
     assert operator.delete("/api/awb/1?force=true").status_code == 403
     assert operator.get("/api/clearance-types").status_code == 403
-    assert client.put(f"/api/users/{email}", json={**updated, "menu_access": ["/settings"]}).status_code == 422
+    assert client.put(f"/api/users/{email}", json={**updated, "menu_access": ["/settings"]}).json()["menu_access"] == ["/settings"]
 
     assert "menu_access" not in client.put(f"/api/users/{email}", json={**updated, "menu_access": None}).json()
     assert operator.post("/api/auth/web-login", json=login).status_code == 200
@@ -898,3 +898,44 @@ def test_multiple_warehouse_switch_uses_operator_permissions(client):
     assert client.get("/api/auth/session").json()["authenticated"] is False
     assert client.post("/api/auth/login", json={"email": "cas@paratekno.com", "password": "admin123"}).status_code == 200
     assert client.post("/api/auth/warehouse", json={"warehouse": "bgd"}).status_code == 403
+
+
+def test_pjt_changes_own_credentials_and_keeps_access(client):
+    store = client.app.state.auth_store
+    old_email = "pjt-cas@example.com"
+    new_email = "renamed@example.com"
+    old_password = "previous-test-password"
+    new_password = "replacement-test-password"
+    assert asyncio.run(store.create_user(old_email, "cas", "label_print", old_password, "CAS", ["/settings"]))
+    assert client.get("/api/auth/credentials").status_code == 401
+    assert client.post("/api/auth/web-login", json={"email": old_email, "password": old_password}).status_code == 200
+    assert client.get("/cas/settings", follow_redirects=False).status_code == 200
+    assert client.get("/api/settings/tunnels").status_code == 403
+    assert client.get("/api/sync/status").status_code == 403
+    assert client.post("/api/auth/credentials", json={"email": new_email, "current_password": "incorrect"}).status_code == 403
+    assert client.post("/api/auth/credentials", json={"email": "cas@paratekno.com", "current_password": old_password}).status_code == 409
+    old_token = client.cookies.get("cv_session")
+    response = client.post("/api/auth/credentials", json={
+        "email": new_email, "current_password": old_password, "new_password": new_password,
+    })
+    assert response.status_code == 200
+    assert response.json()["user"] == {
+        "email": new_email, "access": "cas", "role": "label_print", "pjt_code": "CAS", "menu_access": ["/settings"],
+    }
+    assert client.get("/api/auth/session").json()["user"]["email"] == new_email
+    client.cookies.set("cv_session", old_token, domain="testserver.local", path="/")
+    assert client.get("/api/auth/session").json()["authenticated"] is False
+    assert client.post("/api/auth/web-login", json={"email": old_email, "password": old_password}).status_code == 401
+    assert client.post("/api/auth/web-login", json={"email": new_email, "password": new_password}).status_code == 200
+
+
+def test_bootstrap_does_not_recreate_renamed_operator(client):
+    store = client.app.state.auth_store
+    old_email = "cas@paratekno.com"
+    new_email = "renamed-operator@example.com"
+    assert client.post("/api/auth/login", json={"email": old_email, "password": "admin123"}).status_code == 200
+    assert client.post("/api/auth/credentials", json={"email": new_email, "current_password": "admin123"}).status_code == 200
+    store.close()
+    asyncio.run(store.initialize())
+    assert asyncio.run(store.get(old_email)) is None
+    assert asyncio.run(store.get(new_email))["role"] == "operator"

@@ -25,14 +25,17 @@ export function grantableMenus(role = "operator") {
   if (role === "operator" || role === "admin") return menusForRole(role);
   if (role === "bc" || role === "label_print") {
     return TABS.filter(({ path }) => ["/dashboard", "/awb", "/matrix", "/labels", "/clearance-type"].includes(path)
-      || (role === "bc" && path === "/daily-report"));
+      || (role === "bc" && path === "/daily-report") || (role === "label_print" && path === "/settings"));
   }
   return [];
 }
 
 export function menusForUser(user) {
-  if (user.menu_access == null) return menusForRole(user.role);
-  return grantableMenus(user.role).filter((menu) => user.menu_access.includes(menu.path));
+  const menus = user.menu_access == null ? menusForRole(user.role)
+    : grantableMenus(user.role).filter((menu) => user.menu_access.includes(menu.path));
+  if (user.role !== "label_print") return menus;
+  if (!user.pjt_code) return menus.filter(({ path }) => path !== "/settings");
+  return user.menu_access == null ? [...menus, TABS.find(({ path }) => path === "/settings")] : menus;
 }
 
 export function canOpenMenu(path, menus) {

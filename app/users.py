@@ -34,7 +34,10 @@ class UserAccess(BaseModel):
         else:
             self.pjt_code = None
         if self.menu_access is not None:
-            allowed = GRANTABLE_MENUS["operator" if self.role == "multiple_warehouse" else self.role]
+            role = "operator" if self.role == "multiple_warehouse" else self.role
+            if role == "label_print" and self.pjt_code:
+                role = "pjt_label_print"
+            allowed = GRANTABLE_MENUS[role]
             if any(menu not in allowed for menu in self.menu_access):
                 raise ValueError("Menu ini tidak bisa diberikan ke role akun")
             self.menu_access = [menu for menu in allowed if menu in self.menu_access]
