@@ -615,16 +615,17 @@ class Pipeline:
                    and (bottom < h - 1 or side_belt_edge))
         # A verified silhouette permits capture before the usual crop margin.
         early = verified and state["hits"] >= 2 and state["entered"] and left > state["entry_x"]
-        # A stopped parcel can stay inside the safe frame but short of the crop margin.
-        # Without a silhouette, require a prior observation at the left edge.
+        # The detector can acquire a parcel after its leading edge has already
+        # entered. Accept observed rightward progress as entry evidence as well.
         if left < edge:
             state["seen_at_left_edge"] = True
+        tolerance = max(1, round(w * 2 / 640))
+        moved_right = left - state["entry_x"] >= 2 * tolerance
         stable = False
         if visible and state["entered"] and not state["captured"] and (
-            verified or state.get("seen_at_left_edge")
+            verified or state.get("seen_at_left_edge") or moved_right
         ):
             anchor, count = state.get("stable_view", (bounds, 0))
-            tolerance = max(1, round(w * 2 / 640))
             if max(abs(old - new) for old, new in zip(anchor, bounds)) > tolerance:
                 anchor, count = bounds, 0
             state["stable_view"] = (anchor, count + 1)
@@ -749,6 +750,9 @@ class Pipeline:
         overlays = []
         for det in parcels:
             if not getattr(det, "observed", True):
+                state = self._side_track_states.get(det.parcel_id)
+                if state is not None:
+                    state.pop("stable_view", None)
                 x1, y1, x2, y2 = det.bbox
                 overlays.append(ParcelOverlay(det.parcel_id, x1, x2, y1=y1, y2=y2, conf=det.conf))
                 continue

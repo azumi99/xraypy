@@ -740,13 +740,14 @@ async def test_last_parcel_can_stop_before_normal_capture_margin(view):
 
 
 @pytest.mark.parametrize("view", ["top", "side"])
-async def test_last_parcel_stable_before_padding_margin_without_silhouette(view):
+@pytest.mark.parametrize("entry", [(0, 2), (10, 13)])
+async def test_last_parcel_stable_before_padding_margin_without_silhouette(view, entry):
     pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
     pipeline.session.batch_id = "batch"
     pipeline._capture_with_effect = AsyncMock()
     frame = np.zeros((480, 720, 3), np.uint8)
     boxes = iter([
-        (0, 80, 179, 159), (2, 80, 181, 159),
+        (entry[0], 80, entry[0] + 179, 159), (entry[1], 80, entry[1] + 179, 159),
         (16, 80, 195, 159), (16, 80, 195, 159), (16, 80, 195, 159), (16, 80, 195, 159),
     ])
     detector = "_detector" if view == "top" else "_side_detector"
