@@ -79,8 +79,12 @@ class YoloSegBackend(DetectorBackend):
         if not spec or spec.lower() == "all":
             return None
         name_to_id = {v: k for k, v in names.items()}
+        classes = [value.strip() for value in spec.split(",")]
+        if set(classes) == {"24", "25", "28", "73"} and set(name_to_id) == {"parcel"}:
+            logger.warning("Legacy COCO class filter replaced by the parcel class for this checkpoint")
+            return [name_to_id["parcel"]]
         ids: list[int] = []
-        for c in (x.strip() for x in spec.split(",")):
+        for c in classes:
             if c.isdigit():
                 ids.append(int(c))
             elif c in name_to_id:
