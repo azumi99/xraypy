@@ -211,6 +211,7 @@ class Pipeline:
         self._pending_side = deque()
         self._track_capture_lock = asyncio.Lock()
         self._side_capture_samples: dict[int, deque] = {}
+        self._paired_side_images = deque(maxlen=16)
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -252,6 +253,7 @@ class Pipeline:
         self._clear_pending_top()
         self._pending_side.clear()
         self._side_capture_samples.clear()
+        self._paired_side_images.clear()
         if hasattr(self, "_detector"):
             self._detector.reset()
         if hasattr(self, "_side_detector"):
@@ -301,6 +303,7 @@ class Pipeline:
         self._clear_pending_top()
         self._pending_side.clear()
         self._side_capture_samples.clear()
+        self._paired_side_images.clear()
         self.overlays.clear()
         summary = {
             "stopped": True,
@@ -622,8 +625,8 @@ class Pipeline:
         tolerance = max(1, round(w * 2 / 640))
         moved_right = left - state["entry_x"] >= 2 * tolerance
         stable = False
-        if visible and state["entered"] and not state["captured"] and (
-            verified or state.get("seen_at_left_edge") or moved_right
+        if visible and not state["captured"] and (
+            moved_right or (state["entered"] and (verified or state.get("seen_at_left_edge")))
         ):
             anchor, count = state.get("stable_view", (bounds, 0))
             if max(abs(old - new) for old, new in zip(anchor, bounds)) > tolerance:
@@ -785,6 +788,10 @@ class Pipeline:
                     "captured_at": datetime.now().astimezone(), "track_id": det.parcel_id,
                     "belt_span": (left / w, right / w), "quality": quality,
                 }
+                if self._side_image_already_paired(candidate):
+                    logger.debug("side candidate rejected as reused batch=%s track=%s", batch_id, det.parcel_id)
+                    overlays.append(ParcelOverlay(det.parcel_id, x1, x2, y1=y1, y2=y2, conf=det.conf))
+                    continue
                 if capturing:
                     st["captured"] = True
                     self._queue_track_capture(self._pending_side, candidate)
@@ -827,6 +834,21 @@ class Pipeline:
         side_left, side_right = side["belt_span"]
         return max(0.0, min(right, side_right) - max(left, side_left)) / (
             max(right, side_right) - min(left, side_left)
+        )
+
+    def _side_image_already_paired(self, candidate: dict) -> bool:
+        signature = cv2.resize(candidate["side"], (64, 32), interpolation=cv2.INTER_AREA)
+        candidate["side_signature"] = signature
+        return self._matches_paired_side_image(candidate)
+
+    def _matches_paired_side_image(self, candidate: dict) -> bool:
+        signature = candidate.get("side_signature")
+        if signature is None:
+            return False
+        return any(
+            (self._belt_overlap(candidate, paired) or 0) >= 0.85
+            and cv2.absdiff(signature, paired["side_signature"]).mean() <= 2
+            for paired in self._paired_side_images
         )
 
     def _resolve_spatial_capture_matches(self, tops, selected):
@@ -874,6 +896,7 @@ class Pipeline:
             for j, samples in enumerate(samples_by_side):
                 matches = [sample for sample in samples
                            if top["batch_id"] == sample["batch_id"] == self.session.batch_id
+                           and not self._matches_paired_side_image(sample)
                            and abs(top["time"] - sample["time"]) <= skew]
                 if matches:
                     candidates[j] = (sides[j] if j < len(sides) and any(sample is sides[j] for sample in matches)
@@ -891,6 +914,7 @@ class Pipeline:
                     continue
                 nearby = [sample for sample in samples
                           if top["batch_id"] == sample["batch_id"] == self.session.batch_id
+                           and not self._matches_paired_side_image(sample)
                           and skew < abs(sample["time"] - top["time"]) <= recovery_skew
                           and (sample["time"] > top["time"] or (self._belt_overlap(top, sample) or 0) >= 0.35)]
                 if nearby:
@@ -919,11 +943,18 @@ class Pipeline:
                     photo = max(
                         (candidate for candidate in samples_by_side[j]
                          if candidate["batch_id"] == top["batch_id"]
-                         and abs(candidate["time"] - top["time"]) <= window),
+                         and abs(candidate["time"] - top["time"]) <= window
+                         and not self._matches_paired_side_image(candidate)),
                         key=lambda candidate: (candidate.get("quality", (False, 0)),
                                                -abs(candidate["time"] - top["time"])),
                         default=sample,
                     ) if "quality" in sample else sample
+                    if self._matches_paired_side_image(photo):
+                        continue
+                    if "side_signature" in photo:
+                        self._paired_side_images.append({
+                            "belt_span": photo["belt_span"], "side_signature": photo["side_signature"],
+                        })
                     top["side"] = photo["side"]
                     top["side_captured_at"] = photo.get("captured_at")
                     logger.info("capture pair matched batch=%s seq=%s delta=%.3fs max_skew=%.3fs source=%s",
@@ -1030,10 +1061,15 @@ class Pipeline:
         """Crop original pixels around the parcel, then run dedup and AWB pairing."""
         batch_id = batch_id or "no-batch"
         x1, y1, x2, y2 = det.bbox
-        px, py = round((x2 - x1) * 0.15), round((y2 - y1) * 0.15)
+        # Keep thin parcels at source resolution by padding with real pixels.
+        px = max(round((x2 - x1) * 0.15), (32 - (x2 - x1)) // 2)
+        py = max(round((y2 - y1) * 0.15), (32 - (y2 - y1)) // 2)
         h, w = frame.shape[:2]
         x1, y1 = max(0, x1 - px), max(0, y1 - py)
         x2, y2 = min(w - 1, x2 + px), min(h - 1, y2 + py)
+        # Recover padding on the other side if it was clipped by the frame.
+        x2, y2 = min(w - 1, max(x2, x1 + 31)), min(h - 1, max(y2, y1 + 31))
+        x1, y1 = min(x1, max(0, x2 - 31)), min(y1, max(0, y2 - 31))
         patch = frame[y1 : y2 + 1, x1 : x2 + 1]
         if patch.shape[0] < 32 or patch.shape[1] < 32:
             return

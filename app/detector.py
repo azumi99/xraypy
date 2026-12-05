@@ -683,6 +683,46 @@ class ParcelTracker:
         self._next_pid = 1
         self._backend.reset()
 
+    @staticmethod
+    def _appearance(frame: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray | None:
+        x1, y1, x2, y2 = box
+        if x1 <= 1 or x2 >= frame.shape[1] - 2:
+            return None
+        patch = frame[y1:y2 + 1, x1:x2 + 1]
+        if patch.size == 0:
+            return None
+        signature = cv2.resize(patch, (24, 16), interpolation=cv2.INTER_AREA)
+        # A nearly uniform patch cannot reliably identify a parcel.
+        return signature if signature.std(axis=(0, 1)).max() >= 8 else None
+
+    def _match_appearance(self, boxes, appearances, width):
+        scores = {}
+        for pid, state in self._tracks.items():
+            previous = state["appearance"]
+            if previous is None:
+                continue
+            x1, y1, x2, y2 = state["bbox"]
+            bw, bh = x2 - x1, y2 - y1
+            for index, ((left, top, right, bottom), current) in enumerate(zip(boxes, appearances)):
+                if current is None:
+                    continue
+                dx = ((left + right) - (x1 + x2)) / 2
+                dy = abs((top + bottom) - (y1 + y2)) / 2
+                if (-0.10 * bw <= dx <= 0.35 * width and dy <= 0.30 * bh
+                        and abs(right - left - bw) <= 0.20 * bw
+                        and abs(bottom - top - bh) <= 0.20 * bh):
+                    scores[pid, index] = cv2.absdiff(previous, current).mean()
+        # Reserve a match only when it clearly wins from both sides. Then the
+        # box occupying the parcel's former position is free for a new track.
+        return {
+            pid: index for (pid, index), score in scores.items()
+            if score <= 8 and all(
+                other_score - score >= 4
+                for (other_pid, other_index), other_score in scores.items()
+                if (other_pid, other_index) != (pid, index) and (other_pid == pid or other_index == index)
+            )
+        }
+
     def process(self, frame_bgr: np.ndarray, *, reference_delta: np.ndarray | None = None,
                 raw_boxes: list | None = None) -> list[ParcelDetection]:
         dets = self._backend.process(frame_bgr)
@@ -777,10 +817,13 @@ class ParcelTracker:
             framed = _merge_wrappers(framed, frame_bgr[:bottom_limit], self._cfg.reference_weak_delta,
                                      diagnostic_view=diagnostic_view, side=self._side)
 
-        # asosiasi IoU ke track parcel yang ada (greedy)
-        matched: dict[int, int] = {}  # pid -> idx box
-        used: set[int] = set()
+        appearances = [self._appearance(frame_bgr, box) for box in framed]
+        matched = self._match_appearance(framed, appearances, w)
+        used = set(matched.values())
+        # Fall back to geometric association when appearance is inconclusive.
         for pid, st in sorted(self._tracks.items(), key=lambda item: item[1]["misses"]):
+            if pid in matched:
+                continue
             best_i, best_iou = None, 0.25
             for i, fb in enumerate(framed):
                 if i in used:
@@ -806,6 +849,7 @@ class ParcelTracker:
         for pid, i in matched.items():
             st = self._tracks[pid]
             st["bbox"] = framed[i]
+            st["appearance"] = appearances[i]
             st["misses"] = 0
             out.append(ParcelDetection(pid, framed[i], st["conf"]))
         for pid, st in self._tracks.items():
@@ -820,7 +864,7 @@ class ParcelTracker:
             conf = max((d.conf for d in dets), default=0.0)
             pid = self._next_pid
             self._next_pid += 1
-            self._tracks[pid] = {"bbox": fb, "misses": 0, "conf": conf}
+            self._tracks[pid] = {"bbox": fb, "misses": 0, "conf": conf, "appearance": appearances[i]}
             out.append(ParcelDetection(pid, fb, conf))
         return out
 

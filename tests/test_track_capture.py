@@ -183,6 +183,7 @@ def test_independent_side_pairing_and_color_crops(tmp_path, monkeypatch):
             await pipeline._process_track_frame({"top": top})
         pipeline._pending_top[1]["time"] = base + 10
         await pipeline._process_track_frame({"side": side})
+        side = np.full_like(side, (56, 34, 12))
         await pipeline._process_track_frame({"side": side})
         await pipeline._process_track_frame({"side": side})
         pipeline._pending_side[1]["time"] = base + 10
@@ -768,3 +769,98 @@ async def test_last_parcel_stable_before_padding_margin_without_silhouette(view,
     else:
         candidate, = pipeline._pending_side
         assert candidate["track_id"] == 1
+
+
+def test_pairing_rejects_previously_paired_side_image_under_new_track_id(tmp_path):
+    settings = Settings(_env_file=None, crop_dir=tmp_path)
+    pipeline = Pipeline(settings, MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    first_image = np.zeros((80, 160, 3), dtype=np.uint8)
+    first_image[10:70, 20:130] = (0, 120, 255)
+
+    def pair(seq, track_id, image):
+        captured_at = seq * 10.0
+        top = {"batch_id": "batch", "time": captured_at, "seq": seq, "side": None, "decision": None}
+        side = {
+            "batch_id": "batch", "time": captured_at, "track_id": track_id,
+            "belt_span": (0.2, 0.5), "side": image,
+        }
+        pipeline._side_image_already_paired(side)
+        pipeline._pending_top.append(top)
+        pipeline._pending_side.append(side)
+        pipeline._match_track_captures(captured_at + 3 * settings.capture.pairing_max_skew_s + 1)
+        return top["side"]
+
+    assert pair(1, 10, first_image) is first_image
+    assert pair(2, 11, first_image.copy()) is None
+    different_image = np.full_like(first_image, 90)
+    assert pair(3, 12, different_image) is different_image
+
+
+@pytest.mark.parametrize("view", ["top", "side"])
+async def test_capture_when_tracking_starts_after_entry_zone(view):
+    pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._capture_with_effect = AsyncMock()
+    boxes = iter([(250, 80, 390, 159)] + [(272, 80, 412, 159)] * 3)
+    detector = "_detector" if view == "top" else "_side_detector"
+    setattr(pipeline, detector, SimpleNamespace(process=lambda _: [
+        SimpleNamespace(parcel_id=1, bbox=next(boxes), conf=0.9),
+    ]))
+    frame = np.zeros((480, 720, 3), np.uint8)
+    await pipeline._process_track_frame({view: frame})
+    assert not pipeline._pending_top and not pipeline._pending_side
+
+    for _ in range(3):
+        await pipeline._process_track_frame({view: frame})
+    await asyncio.sleep(0)
+    if view == "top":
+        pipeline._capture_with_effect.assert_awaited_once()
+    else:
+        assert len(pipeline._pending_side) == 1
+
+
+async def test_incoming_parcel_can_replace_previous_position_without_recapture():
+    settings = Settings(_env_file=None, track_roi={"top_start": 0, "top_end": 1})
+    pipeline = Pipeline(settings, MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._capture_with_effect = AsyncMock()
+    detections = []
+    pipeline._detector = ParcelTracker(settings.detector, SimpleNamespace(process=lambda _: detections))
+
+    async def observe(*parcels):
+        frame = np.full((360, 640, 3), 220, np.uint8)
+        detections.clear()
+        for parcel, left in parcels:
+            patch = frame[90:156, left:left + 100]
+            patch[:] = (60, 100, 140) if parcel == "A" else (160, 80, 40)
+            patch[:, 24:54] = (120, 150, 80) if parcel == "A" else (30, 140, 110)
+            detections.append(SimpleNamespace(bbox=(left, 90, left + 99, 155), conf=0.9))
+        await pipeline._process_track_frame({"top": frame})
+        await asyncio.sleep(0)
+
+    await observe(("A", 0))
+    await observe(("A", 50))
+    assert [call.args[0].parcel_id for call in pipeline._capture_with_effect.await_args_list] == [1]
+
+    # B occupies A's previous coordinates, while A jumps beyond the IoU window.
+    await observe(("B", 50), ("A", 208))
+    assert pipeline.overlays[1].x1 == pytest.approx(208, abs=2)
+    await observe(("B", 90), ("A", 234))
+    await observe(("B", 90), ("A", 265))
+    assert [call.args[0].parcel_id for call in pipeline._capture_with_effect.await_args_list] == [1, 2]
+
+
+@pytest.mark.parametrize("upper", [0, 42, 89])
+async def test_thin_top_crop_keeps_native_pixels_and_reaches_capture_storage(tmp_path, upper):
+    pipeline = Pipeline(Settings(_env_file=None, crop_dir=tmp_path), MagicMock(), MagicMock(), MagicMock())
+    pipeline._prepare_top_capture = AsyncMock(return_value=None)
+    frame = np.full((100, 140, 3), 220, np.uint8)
+    frame[upper:upper + 11, 20:111] = 70
+    det = SimpleNamespace(parcel_id=1, bbox=(20, upper, 110, upper + 10))
+
+    await pipeline._handle_track_parcel(det, frame, None, "batch")
+
+    patch = pipeline._prepare_top_capture.await_args.args[-1]
+    assert patch.shape[0] >= 32
+    assert np.count_nonzero(patch[:, :, 0] == 70) == 11 * 91
