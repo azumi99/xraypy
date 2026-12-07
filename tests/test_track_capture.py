@@ -1218,3 +1218,32 @@ async def test_side_pair_rejects_top_sliver_without_claiming_awb():
 
     assert await ready is False
     assert not pipeline._pending_top and not pipeline._pending_side
+
+
+@pytest.mark.parametrize("matching_tops, expected", [(0, False), (1, True), (2, False)])
+async def test_late_side_capture_requires_unique_geometric_match(matching_tops, expected):
+    pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    boxes = iter([(0, 80, 80, 150), (85, 80, 247, 150)])
+    pipeline._side_detector = SimpleNamespace(process=lambda _: [
+        SimpleNamespace(parcel_id=7, bbox=next(boxes), conf=0.99),
+    ])
+    frame = np.zeros((480, 720, 3), np.uint8)
+
+    await pipeline._process_side_track_frame(frame, 10.0, "batch")
+    for seq in range(matching_tops):
+        pipeline._pending_top.append({
+            "batch_id": "batch", "seq": seq, "time": 10.1, "belt_span": (0.08, 0.33),
+        })
+    await pipeline._process_side_track_frame(frame, 10.3, "batch")
+    assert bool(pipeline._pending_side) is expected
+    if expected:
+        candidate, = pipeline._pending_side
+        assert candidate["recovery_top_seq"] == 0
+        paired = []
+        pipeline._store_paired_side = lambda slot: paired.append(slot["seq"])
+        pipeline._pending_top.append({
+            "batch_id": "batch", "seq": 8, "time": 10.31, "belt_span": (0.08, 0.33),
+        })
+        pipeline._match_track_captures(12.0)
+        assert paired == [0]

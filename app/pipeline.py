@@ -680,7 +680,7 @@ class Pipeline:
         return None
 
     def _track_capture_trigger(self, det, state, shape, silhouettes, *, startup_frame=False,
-                               entry_hint=None, side_belt_edge=False):
+                               entry_hint=None, side_belt_edge=False, max_left_fraction=0.10):
         bounds = self._capture_bounds(det.bbox, silhouettes)
         h, w = shape[:2]
         left, top, right, bottom = bounds
@@ -694,7 +694,7 @@ class Pipeline:
                    and (bottom < h - 1 or side_belt_edge))
         tolerance = max(1, round(w * 2 / 640))
         moved_right = left - entry_x >= 2 * tolerance
-        near_left_edge = left <= w * 0.10
+        near_left_edge = left <= w * max_left_fraction
         return bounds, eligible and visible and moved_right and near_left_edge
 
     async def _process_track_frame(self, frames: dict[str, np.ndarray], *, keep_preview: bool = False,
@@ -845,6 +845,7 @@ class Pipeline:
         seen = set()
         overlays = []
         leftmost = True
+        matched_time = captured_at - self._settings.capture.pairing_side_delay_s
         for det in sorted(parcels, key=lambda parcel: (parcel.bbox[0], parcel.parcel_id)):
             if not getattr(det, "observed", True):
                 x1, y1, x2, y2 = det.bbox
@@ -860,8 +861,23 @@ class Pipeline:
             bounds, ready = self._track_capture_trigger(
                 det, st, side.shape, silhouettes, startup_frame=startup_frame,
                 entry_hint=entry_hint if leftmost else None,
-                side_belt_edge=roi_end < full_side.shape[0],
+                side_belt_edge=roi_end < full_side.shape[0], max_left_fraction=0.20,
             )
+            span = (bounds[0] / w, bounds[2] / w)
+            recovery_seq = None
+            if ready and leftmost and span[0] > 0.10:
+                # Only recover a late side frame if its track really entered and
+                # one pending top crop agrees strongly in time and belt position.
+                compatible = [
+                    top for top in self._pending_top
+                    if top["batch_id"] == batch_id
+                    and 0 <= matched_time - top["time"] <= self._settings.capture.pairing_max_skew_s
+                    and (self._belt_overlap(top, {"belt_span": span}) or 0) >= 0.55
+                ]
+                if len(compatible) == 1:
+                    recovery_seq = compatible[0]["seq"]
+                else:
+                    ready = False
             capturing = ready and leftmost
             leftmost = False
             if capturing:
@@ -871,9 +887,9 @@ class Pipeline:
                 patch = side[max(0, top - py):min(h, bottom + py + 1),
                              max(0, left - px):min(w, right + px + 1)].copy()
                 candidate = {
-                    "batch_id": batch_id, "time": captured_at - self._settings.capture.pairing_side_delay_s, "side": patch,
+                    "batch_id": batch_id, "time": matched_time, "side": patch,
                     "captured_at": datetime.now().astimezone(), "track_id": det.parcel_id,
-                    "belt_span": (left / w, right / w),
+                    "belt_span": span, "recovery_top_seq": recovery_seq,
                 }
                 if self._side_image_already_paired(candidate):
                     logger.debug("side candidate rejected as reused batch=%s track=%s", batch_id, det.parcel_id)
@@ -980,6 +996,7 @@ class Pipeline:
         selected = [
             {j: side for j, side in enumerate(sides)
              if top["batch_id"] == side["batch_id"] == self.session.batch_id
+             and side.get("recovery_top_seq") in (None, top["seq"])
              and not self._matches_paired_side_image(side)
              and abs(top["time"] - side["time"]) <= skew}
             for top in tops
@@ -992,6 +1009,7 @@ class Pipeline:
                 continue
             for j, side in enumerate(sides):
                 if (j not in strict_sides and side.get("track_id") is not None
+                        and side.get("recovery_top_seq") is None
                         and top["batch_id"] == side["batch_id"] == self.session.batch_id
                         and not self._matches_paired_side_image(side)
                         and skew < abs(side["time"] - top["time"]) <= recovery_skew
@@ -1029,7 +1047,8 @@ class Pipeline:
                     top["side_captured_at"] = sample.get("captured_at")
                     logger.info("capture pair matched batch=%s seq=%s delta=%.3fs max_skew=%.3fs source=%s",
                                 top["batch_id"], top["seq"], sample["time"] - top["time"], window,
-                                "recovery" if i in recovery_tops else "trigger")
+                                "recovery" if i in recovery_tops or sample.get("recovery_top_seq") is not None
+                                else "trigger")
                     ready = top.get("side_ready")
                     if ready is not None and not ready.done():
                         ready.set_result(True)
