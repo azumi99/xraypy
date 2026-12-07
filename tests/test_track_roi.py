@@ -19,7 +19,7 @@ def test_track_roi_detection_display_and_capture(view, start, end):
         pipeline.session.batch_id = "batch"
         frame = np.broadcast_to(np.arange(100, dtype=np.uint8)[:, None, None], (100, 200, 3)).copy()
         inputs = []
-        boxes = iter([(0, 2, 60, 20), (20, 2, 80, 20)])
+        boxes = iter([(0, 2, 60, 20)] + [(20, 2, 80, 20)] * 3)
 
         def detect(image):
             inputs.append(image.copy())
@@ -32,7 +32,7 @@ def test_track_roi_detection_display_and_capture(view, start, end):
             captured.append((det.bbox, image))
 
         pipeline._capture_with_effect = capture
-        for _ in range(2):
+        for _ in range(4):
             await pipeline._process_track_frame({view: frame})
             await asyncio.sleep(0)
         expected = frame[start:end]
@@ -170,7 +170,7 @@ def test_reference_preview_highlights_weak_bridge_without_changing_capture(view,
 
 
 @pytest.mark.parametrize("mode", ["enabled", "preview-only", "unconfigured", "missing", "wrong-size"])
-async def test_side_reference_merge_before_ids_keeps_raw_capture(mode, tmp_path, monkeypatch):
+async def test_side_reference_merge_preserves_ids_without_arming_midview_tracks(mode, tmp_path, monkeypatch):
     monkeypatch.setenv("CV_TRACK_ROI__SIDE_START", "0.45")
     monkeypatch.setenv("CV_TRACK_ROI__SIDE_END", "0.825")
     if mode != "preview-only":
@@ -208,13 +208,7 @@ async def test_side_reference_merge_before_ids_keeps_raw_capture(mode, tmp_path,
     assert set(pipeline._side_track_states) == first_ids
     assert len(first_ids) == (1 if mode == "enabled" else 2)
     assert all(state["hits"] == 2 for state in pipeline._side_track_states.values())
-    assert not pipeline._pending_top
-    assert len(pipeline._pending_side) == 1
-    candidate = pipeline._pending_side[0]
-    assert candidate["batch_id"] == "batch"
-    moved_roi = moved_frame[360:660]
-    expected = moved_roi[43:298, 28:378] if mode == "enabled" else moved_roi[86:293, 48:222]
-    np.testing.assert_array_equal(candidate["side"], expected)
+    assert not pipeline._pending_top and not pipeline._pending_side
     np.testing.assert_array_equal(frame, original)
     if mode in {"enabled", "preview-only"}:
         assert pipeline._annotated_side[510, 215, 0] < pipeline._annotated_side[510, 215, 1]

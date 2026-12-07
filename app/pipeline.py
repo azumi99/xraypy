@@ -210,7 +210,6 @@ class Pipeline:
         self._pending_top = deque()
         self._pending_side = deque()
         self._track_capture_lock = asyncio.Lock()
-        self._side_capture_samples: dict[int, deque] = {}
         self._paired_side_images = deque(maxlen=16)
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -252,7 +251,6 @@ class Pipeline:
         self._side_track_states.clear()
         self._clear_pending_top()
         self._pending_side.clear()
-        self._side_capture_samples.clear()
         self._paired_side_images.clear()
         if hasattr(self, "_detector"):
             self._detector.reset()
@@ -302,7 +300,6 @@ class Pipeline:
         self._side_track_states.clear()
         self._clear_pending_top()
         self._pending_side.clear()
-        self._side_capture_samples.clear()
         self._paired_side_images.clear()
         self.overlays.clear()
         summary = {
@@ -579,22 +576,6 @@ class Pipeline:
             return None
         return cv2.absdiff(frame, reference_roi).max(axis=2)
 
-    def _capture_ready(self, det, state: dict, shape: tuple[int, ...], *, side_belt_edge: bool = False) -> bool:
-        h, w = shape[:2]
-        x1, y1, x2, y2 = det.bbox
-        parcel_width = x2 - x1
-        crop_pad = round(parcel_width * 0.15)
-        left_margin = max(w * self._settings.capture.top_capture_left_margin, crop_pad)
-        right_margin = w * 6 / 640
-        wide_flat = parcel_width >= 0.75 * w and parcel_width >= 4 * (y2 - y1)
-        if (side_belt_edge or wide_flat) and w - parcel_width < 2 * left_margin + right_margin:
-            # A long parcel can be fully visible before there is room for its crop padding.
-            left_margin = max(1, round(right_margin))
-        bottom_visible = y2 < h - 1 or (side_belt_edge and y2 == h - 1)
-        return (state["hits"] >= 2 and not state["captured"] and state["entered"]
-                and x1 > state["entry_x"] and x1 >= left_margin and y1 >= h * 6 / 360
-                and x2 <= w - right_margin and bottom_visible)
-
     @staticmethod
     def _capture_bounds(bbox, silhouettes):
         x1, y1, x2, y2 = bbox
@@ -606,39 +587,22 @@ class Pipeline:
             if overlap >= 0.25 * box_area and overlap > best_overlap:
                 best_overlap = overlap
                 bounds = min(x1, left), min(y1, top), max(x2, right), max(y2, bottom)
-        return bounds, best_overlap > 0
+        return bounds
 
     def _track_capture_trigger(self, det, state, shape, silhouettes, *, side_belt_edge=False):
-        bounds, verified = self._capture_bounds(det.bbox, silhouettes)
+        bounds = self._capture_bounds(det.bbox, silhouettes)
         h, w = shape[:2]
         left, top, right, bottom = bounds
-        clearance = min(left, w - 1 - right)
         edge = max(1, round(w * 6 / 640))
-        visible = (clearance >= edge and top >= max(1, round(h * 6 / 360))
+        # Only the first actual observation can qualify this track as a new entry.
+        # Reacquiring an old parcel in the middle of the belt must never arm it.
+        entry_x = state.setdefault("entry_x", det.bbox[0])
+        eligible = entry_x <= edge and not state["captured"]
+        visible = (min(left, w - 1 - right) >= edge and top >= max(1, round(h * 6 / 360))
                    and (bottom < h - 1 or side_belt_edge))
-        # A verified silhouette permits capture before the usual crop margin.
-        early = verified and state["hits"] >= 2 and state["entered"] and left > state["entry_x"]
-        # The detector can acquire a parcel after its leading edge has already
-        # entered. Accept observed rightward progress as entry evidence as well.
-        if left < edge:
-            state["seen_at_left_edge"] = True
         tolerance = max(1, round(w * 2 / 640))
-        moved_right = left - state["entry_x"] >= 2 * tolerance
-        stable = False
-        if visible and not state["captured"] and (
-            moved_right or (state["entered"] and (verified or state.get("seen_at_left_edge")))
-        ):
-            anchor, count = state.get("stable_view", (bounds, 0))
-            if max(abs(old - new) for old, new in zip(anchor, bounds)) > tolerance:
-                anchor, count = bounds, 0
-            state["stable_view"] = (anchor, count + 1)
-            stable = count >= 2
-        else:
-            state.pop("stable_view", None)
-        ready = visible and not state["captured"] and (
-            early or stable or self._capture_ready(det, state, shape, side_belt_edge=side_belt_edge)
-        )
-        return bounds, verified, visible, ready
+        moved_right = left - entry_x >= 2 * tolerance
+        return bounds, eligible, eligible and visible and moved_right
 
     async def _process_track_frame(self, frames: dict[str, np.ndarray]) -> None:
         from .detector import ParcelDetection, ParcelTracker, capture_silhouettes, make_detector
@@ -670,27 +634,19 @@ class Pipeline:
                        if any(getattr(det, "observed", True) for det in parcels) else [])
         self._annotated_source = top
 
-        # live tracking overlays + auto-capture: parcel masuk dari kiri,
-        # bergerak ke kanan, dan sudah FULL muncul -> capture
         W = top.shape[1]
-        entry_zone = W * 0.30
         seen: set[int] = set()
-        for det in sorted(parcels, key=lambda parcel: (-parcel.bbox[2], parcel.parcel_id)):
+        leftmost_pending = True
+        for det in sorted(parcels, key=lambda parcel: (parcel.bbox[0], parcel.parcel_id)):
             seen.add(det.parcel_id)
             if not getattr(det, "observed", True):
-                state = self._track_states.get(det.parcel_id)
-                if state is not None:
-                    state.pop("stable_view", None)
                 continue
             st = self._track_states.setdefault(
-                det.parcel_id, {"hits": 0, "captured": False, "capturing": False, "entered": False, "entry_x": None, "misses": 0}
+                det.parcel_id, {"hits": 0, "captured": False, "capturing": False, "misses": 0}
             )
             st["hits"] += 1
             st["misses"] = 0
             x1, y1, x2, y2 = det.bbox
-            if st["entry_x"] is None:
-                st["entered"] = x1 <= entry_zone
-                st["entry_x"] = x1
             ov = self.overlays.get(det.parcel_id)
             if ov is None:
                 self.overlays[det.parcel_id] = ParcelOverlay(
@@ -699,8 +655,10 @@ class Pipeline:
             else:
                 ov.x1, ov.x2, ov.y1, ov.y2 = float(x1), float(x2), float(y1), float(y2)
                 ov.conf = det.conf
-            bounds, _, _, ready = self._track_capture_trigger(det, st, top.shape, silhouettes)
-            if ready:
+            bounds, eligible, ready = self._track_capture_trigger(det, st, top.shape, silhouettes)
+            capturing = ready and leftmost_pending
+            leftmost_pending = leftmost_pending and not eligible
+            if capturing:
                 left, upper, right, lower = bounds
                 st["captured"] = True
                 st["capturing"] = True
@@ -713,7 +671,6 @@ class Pipeline:
             self.overlays[det.parcel_id].capturing = st["capturing"]
         for tid in list(self._track_states):
             if tid not in seen:
-                self._track_states[tid].pop("stable_view", None)
                 self._track_states[tid]["misses"] += 1
                 if self._track_states[tid]["misses"] > 15:
                     del self._track_states[tid]
@@ -751,56 +708,44 @@ class Pipeline:
                        if any(getattr(det, "observed", True) for det in parcels) else [])
         seen = set()
         overlays = []
-        for det in parcels:
+        leftmost_pending = True
+        for det in sorted(parcels, key=lambda parcel: (parcel.bbox[0], parcel.parcel_id)):
             if not getattr(det, "observed", True):
-                state = self._side_track_states.get(det.parcel_id)
-                if state is not None:
-                    state.pop("stable_view", None)
                 x1, y1, x2, y2 = det.bbox
                 overlays.append(ParcelOverlay(det.parcel_id, x1, x2, y1=y1, y2=y2, conf=det.conf))
                 continue
             seen.add(det.parcel_id)
             x1, y1, x2, y2 = det.bbox
             st = self._side_track_states.setdefault(det.parcel_id, {
-                "hits": 0, "captured": False, "entered": x1 <= w * 0.30, "entry_x": x1, "misses": 0,
+                "hits": 0, "captured": False, "misses": 0,
             })
             st["hits"] += 1
             st["misses"] = 0
-            bounds, verified, fully_visible, capturing = self._track_capture_trigger(
+            bounds, eligible, ready = self._track_capture_trigger(
                 det, st, side.shape, silhouettes, side_belt_edge=roi_end < full_side.shape[0],
             )
-            left, top, right, bottom = bounds
-            clearance = min(left, w - 1 - right)
-            matched_time = captured_at - self._settings.capture.pairing_side_delay_s
-            samples = self._side_capture_samples.get(det.parcel_id)
-            sample_interval = self._settings.capture.pairing_max_skew_s / 2
-            # Cap the clearance score once there is room for padding on both sides.
-            quality = (verified, min(clearance, round(w * 0.10)))
-            sample_due = (not samples or matched_time - samples[-1]["time"] >= sample_interval
-                          or quality > samples[-1]["quality"])
-            if capturing or (batch_id and not st.get("paired") and fully_visible and sample_due):
+            capturing = ready and leftmost_pending
+            leftmost_pending = leftmost_pending and not eligible
+            if capturing:
+                left, top, right, bottom = bounds
                 px = max(round((right - left) * 0.15), round(w * 8 / 640))
                 py = max(round((bottom - top) * 0.15), round(h * 8 / 360))
                 patch = side[max(0, top - py):min(h, bottom + py + 1),
                              max(0, left - px):min(w, right + px + 1)].copy()
                 candidate = {
-                    "batch_id": batch_id, "time": matched_time, "side": patch,
+                    "batch_id": batch_id, "time": captured_at - self._settings.capture.pairing_side_delay_s, "side": patch,
                     "captured_at": datetime.now().astimezone(), "track_id": det.parcel_id,
-                    "belt_span": (left / w, right / w), "quality": quality,
+                    "belt_span": (left / w, right / w),
                 }
                 if self._side_image_already_paired(candidate):
                     logger.debug("side candidate rejected as reused batch=%s track=%s", batch_id, det.parcel_id)
                     overlays.append(ParcelOverlay(det.parcel_id, x1, x2, y1=y1, y2=y2, conf=det.conf))
                     continue
-                if capturing:
-                    st["captured"] = True
-                    self._queue_track_capture(self._pending_side, candidate)
-                else:
-                    self._side_capture_samples.setdefault(det.parcel_id, deque(maxlen=6)).append(candidate)
+                st["captured"] = True
+                self._queue_track_capture(self._pending_side, candidate)
             overlays.append(ParcelOverlay(det.parcel_id, x1, x2, y1=y1, y2=y2, conf=det.conf, capturing=capturing))
         for tid in list(self._side_track_states):
             if tid not in seen:
-                self._side_track_states[tid].pop("stable_view", None)
                 self._side_track_states[tid]["misses"] += 1
                 if self._side_track_states[tid]["misses"] > 15:
                     del self._side_track_states[tid]
@@ -871,8 +816,9 @@ class Pipeline:
             logger.warning("discarded pending track captures: pairing queue full")
         queue.append(capture)
         view = "top" if queue is self._pending_top else "side"
-        logger.info("capture candidate view=%s batch=%s time=%.3f pending_top=%d pending_side=%d",
-                    view, capture.get("batch_id"), capture["time"], len(self._pending_top), len(self._pending_side))
+        logger.info("capture candidate view=%s batch=%s track=%s time=%.3f pending_top=%d pending_side=%d",
+                    view, capture.get("batch_id"), capture.get("seq", capture.get("track_id")),
+                    capture["time"], len(self._pending_top), len(self._pending_side))
 
     def _match_track_captures(self, now: float) -> None:
         skew = self._settings.capture.pairing_max_skew_s
@@ -882,51 +828,32 @@ class Pipeline:
         watermark = now - max(0.0, delay)
         tops = list(self._pending_top)
         sides = list(self._pending_side)
-        # Group alternate samples with the regular trigger for the same side track.
-        samples_by_side = [list(self._side_capture_samples.get(side.get("track_id"), ())) + [side]
-                           for side in sides]
-        pending_ids = {side.get("track_id") for side in sides}
-        for track_id, samples in self._side_capture_samples.items():
-            if track_id not in pending_ids:
-                samples_by_side.append(list(samples))
-        top_edges = []
-        selected = []
-        for top in tops:
-            candidates = {}
-            for j, samples in enumerate(samples_by_side):
-                matches = [sample for sample in samples
-                           if top["batch_id"] == sample["batch_id"] == self.session.batch_id
-                           and not self._matches_paired_side_image(sample)
-                           and abs(top["time"] - sample["time"]) <= skew]
-                if matches:
-                    candidates[j] = (sides[j] if j < len(sides) and any(sample is sides[j] for sample in matches)
-                                     else min(matches, key=lambda sample: abs(top["time"] - sample["time"])))
-            selected.append(candidates)
-            top_edges.append(list(candidates))
+        selected = [
+            {j: side for j, side in enumerate(sides)
+             if top["batch_id"] == side["batch_id"] == self.session.batch_id
+             and not self._matches_paired_side_image(side)
+             and abs(top["time"] - side["time"]) <= skew}
+            for top in tops
+        ]
         # Give the regular window priority before recovering views that are farther apart.
-        strict_sides = {j for edges in top_edges for j in edges}
+        strict_sides = {j for edges in selected for j in edges}
         recovery_tops = set()
         for i, top in enumerate(tops):
-            if top_edges[i]:
+            if selected[i]:
                 continue
-            for j, samples in enumerate(samples_by_side):
-                if j in strict_sides or samples[-1].get("track_id") is None:
-                    continue
-                nearby = [sample for sample in samples
-                          if top["batch_id"] == sample["batch_id"] == self.session.batch_id
-                           and not self._matches_paired_side_image(sample)
-                          and skew < abs(sample["time"] - top["time"]) <= recovery_skew
-                          and (sample["time"] > top["time"] or (self._belt_overlap(top, sample) or 0) >= 0.35)]
-                if nearby:
-                    selected[i][j] = min(nearby, key=lambda sample: abs(top["time"] - sample["time"]))
-                    top_edges[i].append(j)
+            for j, side in enumerate(sides):
+                if (j not in strict_sides and side.get("track_id") is not None
+                        and top["batch_id"] == side["batch_id"] == self.session.batch_id
+                        and not self._matches_paired_side_image(side)
+                        and skew < abs(side["time"] - top["time"]) <= recovery_skew
+                        and (side["time"] > top["time"] or (self._belt_overlap(top, side) or 0) >= 0.35)):
+                    selected[i][j] = side
                     recovery_tops.add(i)
         self._resolve_spatial_capture_matches(tops, selected)
         top_edges = [list(candidates) for candidates in selected]
-        side_edges = [[i for i, edges in enumerate(top_edges) if j in edges] for j in range(len(samples_by_side))]
+        side_edges = [[i for i, edges in enumerate(top_edges) if j in edges] for j in range(len(sides))]
         remove_top = {i for i, top in enumerate(tops) if top["batch_id"] != self.session.batch_id}
-        remove_side = {j for j, samples in enumerate(samples_by_side)
-                       if samples[-1]["batch_id"] != self.session.batch_id}
+        remove_side = {j for j, side in enumerate(sides) if side["batch_id"] != self.session.batch_id}
         for i, top in enumerate(tops):
             if i in remove_top:
                 continue
@@ -938,29 +865,17 @@ class Pipeline:
                 j = edges[0]
                 sample = selected[i][j]
                 if len(side_edges[j]) == 1 and sample["time"] + window < watermark:
-                    # Pair using the original timestamp, then choose the best complete
-                    # frame from that same side track when it falls within the window.
-                    photo = max(
-                        (candidate for candidate in samples_by_side[j]
-                         if candidate["batch_id"] == top["batch_id"]
-                         and abs(candidate["time"] - top["time"]) <= window
-                         and not self._matches_paired_side_image(candidate)),
-                        key=lambda candidate: (candidate.get("quality", (False, 0)),
-                                               -abs(candidate["time"] - top["time"])),
-                        default=sample,
-                    ) if "quality" in sample else sample
-                    if self._matches_paired_side_image(photo):
+                    if self._matches_paired_side_image(sample):
                         continue
-                    if "side_signature" in photo:
+                    if "side_signature" in sample:
                         self._paired_side_images.append({
-                            "belt_span": photo["belt_span"], "side_signature": photo["side_signature"],
+                            "belt_span": sample["belt_span"], "side_signature": sample["side_signature"],
                         })
-                    top["side"] = photo["side"]
-                    top["side_captured_at"] = photo.get("captured_at")
+                    top["side"] = sample["side"]
+                    top["side_captured_at"] = sample.get("captured_at")
                     logger.info("capture pair matched batch=%s seq=%s delta=%.3fs max_skew=%.3fs source=%s",
                                 top["batch_id"], top["seq"], sample["time"] - top["time"], window,
-                                "recovery" if i in recovery_tops else
-                                ("trigger" if j < len(sides) and sample is sides[j] else "visible-side"))
+                                "recovery" if i in recovery_tops else "trigger")
                     ready = top.get("side_ready")
                     if ready is not None and not ready.done():
                         ready.set_result(True)
@@ -992,18 +907,6 @@ class Pipeline:
                                side["batch_id"], retention, delay)
                 remove_side.add(j)
         remove_top.update(i for i, top in enumerate(tops) if not top_edges[i] and top["time"] + recovery_skew < watermark)
-        for j in remove_side:
-            track_id = samples_by_side[j][-1].get("track_id")
-            if track_id is not None:
-                self._side_capture_samples.pop(track_id, None)
-                if track_id in self._side_track_states and side_edges[j]:
-                    self._side_track_states[track_id]["captured"] = True
-                    self._side_track_states[track_id]["paired"] = True
-        awaiting_tracks = {samples[-1].get("track_id") for j, samples in enumerate(samples_by_side)
-                           if side_edges[j] and j not in remove_side}
-        for track_id, samples in list(self._side_capture_samples.items()):
-            if track_id not in awaiting_tracks and samples[-1]["time"] + recovery_skew < watermark:
-                del self._side_capture_samples[track_id]
         for i in remove_top:
             ready = tops[i].get("side_ready")
             if ready is not None and not ready.done():

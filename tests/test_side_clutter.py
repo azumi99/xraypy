@@ -53,8 +53,6 @@ async def test_side_clutter_is_per_frame_and_preview_only(monkeypatch, caplog):
         if expected:
             assert len(expected_detections) == 1  # raw boxes were merged
 
-    assert len(pipeline._pending_side) == 1
-    capture = pipeline._pending_side[0]["side"]
-    np.testing.assert_array_equal(capture, roi[5:136, 34:200])
+    assert not pipeline._pending_side
     np.testing.assert_array_equal(frame, original)
     assert "CLUTTER" not in caplog.text

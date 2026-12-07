@@ -725,11 +725,9 @@ class ParcelTracker:
 
     def process(self, frame_bgr: np.ndarray, *, reference_delta: np.ndarray | None = None,
                 raw_boxes: list | None = None) -> list[ParcelDetection]:
-        dets = self._backend.process(frame_bgr)
-        if self._side:
-            dets = [d for d in dets if getattr(d, "observed", True)]
-            if raw_boxes is not None:
-                raw_boxes.extend(d.bbox for d in dets)
+        dets = [d for d in self._backend.process(frame_bgr) if getattr(d, "observed", True)]
+        if self._side and raw_boxes is not None:
+            raw_boxes.extend(d.bbox for d in dets)
         h, w = frame_bgr.shape[:2]
         bottom_limit = max(1, int(h * self._cfg.viewport_bottom)) if self._cfg.viewport_bottom is not None else h
         gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)

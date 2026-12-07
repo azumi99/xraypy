@@ -25,7 +25,7 @@ def test_track_survives_missed_frame_and_captures_once(tmp_path):
             [],
             [SimpleNamespace(parcel_id=1, bbox=(40, 10, 120, 80), conf=0.9)],
             [],
-            [SimpleNamespace(parcel_id=1, bbox=(50, 10, 130, 80), conf=0.9)],
+            *[[SimpleNamespace(parcel_id=1, bbox=(50, 10, 130, 80), conf=0.9)]] * 3,
         ])
         pipeline._detector = SimpleNamespace(process=lambda _: next(detections))
         captures = []
@@ -34,7 +34,7 @@ def test_track_survives_missed_frame_and_captures_once(tmp_path):
             captures.append((det.parcel_id, batch_id))
 
         pipeline._handle_track_parcel = capture
-        for _ in range(5):
+        for _ in range(7):
             await pipeline._process_track_frame({"top": frame})
             await asyncio.sleep(0)
         assert captures == [(1, "test")]
@@ -64,14 +64,13 @@ async def test_top_capture_waits_for_left_clearance(tmp_path):
     pipeline = Pipeline(Settings(_env_file=None, crop_dir=tmp_path), MagicMock(), MagicMock(), MagicMock())
     pipeline.session.batch_id = "test"
     frame = np.zeros((100, 400, 3), dtype=np.uint8)
-    boxes = iter([(0, 10, 60, 70), (25, 10, 105, 70), (40, 10, 140, 70), (60, 10, 160, 70)])
+    boxes = iter([(0, 10, 60, 70), (2, 10, 105, 70), (40, 10, 140, 70)])
     pipeline._detector = SimpleNamespace(process=lambda _: [SimpleNamespace(parcel_id=1, bbox=next(boxes), conf=0.9)])
     pipeline._capture_with_effect = AsyncMock()
     for _ in range(2):
         await pipeline._process_track_frame({"top": frame})
         assert not pipeline._pending_top
-    for _ in range(2):
-        await pipeline._process_track_frame({"top": frame})
+    await pipeline._process_track_frame({"top": frame})
     await asyncio.sleep(0)
     pipeline._capture_with_effect.assert_awaited_once()
     assert pipeline._capture_with_effect.await_args.args[0].bbox == (40, 13, 140, 73)
@@ -163,29 +162,29 @@ def test_independent_side_pairing_and_color_crops(tmp_path, monkeypatch):
         def det(i, x):
             return SimpleNamespace(parcel_id=i, bbox=(x, 10, x + 80, 80), conf=0.9)
 
-        top_frames = iter([[det(1, 0)], [det(1, 40)], [det(2, 0)], [det(2, 40)]])
-        side_frames = iter([[det(10, 0)], [det(10, 40)], [], [det(20, 0)], [det(20, 40)]])
+        top_frames = iter([[det(1, 0)]] + [[det(1, 40)]] * 3 + [[det(2, 0)]] + [[det(2, 40)]] * 3)
+        side_frames = iter([[det(10, 0)]] + [[det(10, 40)]] * 3 + [[], [det(20, 0)]] + [[det(20, 40)]] * 3)
         pipeline._detector = SimpleNamespace(process=lambda _: next(top_frames))
         pipeline._side_detector = SimpleNamespace(process=lambda _: next(side_frames))
         # First side arrives before top, second side after both top triggers.
-        await pipeline._process_track_frame({"side": side})
-        await pipeline._process_track_frame({"side": side})
+        for _ in range(4):
+            await pipeline._process_track_frame({"side": side})
         first_side_time = pipeline._pending_side[0]["captured_at"]
         assert first_side_time.second == 1
         base = pipeline_module.time.monotonic() + 10
         pipeline._pending_side[0]["time"] = base
-        for _ in range(2):
+        for _ in range(4):
             await pipeline._process_track_frame({"top": top})
         first_top_time = pipeline._pending_top[0]["captured_at"]
         assert first_top_time.second == 2
         pipeline._pending_top[0]["time"] = base
-        for _ in range(2):
+        for _ in range(4):
             await pipeline._process_track_frame({"top": top})
         pipeline._pending_top[1]["time"] = base + 10
         await pipeline._process_track_frame({"side": side})
         side = np.full_like(side, (56, 34, 12))
-        await pipeline._process_track_frame({"side": side})
-        await pipeline._process_track_frame({"side": side})
+        for _ in range(4):
+            await pipeline._process_track_frame({"side": side})
         pipeline._pending_side[1]["time"] = base + 10
         pipeline._match_track_captures(base + 12)
         gates[2].set()
@@ -521,9 +520,10 @@ async def test_flat_side_capture_waits_until_parcel_clears_left_edge():
         await pipeline._process_side_track_frame(frame)
         assert not pipeline._pending_side
 
-    for frame in (side_frame(12, 612), side_frame(24, 624)):
-        await pipeline._process_side_track_frame(frame)
-        assert len(pipeline._pending_side) == 1
+    await pipeline._process_side_track_frame(side_frame(12, 612))
+    assert len(pipeline._pending_side) == 1
+    await pipeline._process_side_track_frame(side_frame(24, 624))
+    assert len(pipeline._pending_side) == 1
 
     crop = pipeline._pending_side[0]["side"]
     assert tuple(crop[-1, crop.shape[1] // 2]) == (150, 230, 240)
@@ -545,7 +545,7 @@ async def test_side_capture_requires_rightward_motion(positions):
 
 
 @pytest.mark.parametrize("side_delay", [0.0, 0.75])
-async def test_top_capture_saves_visible_side_when_side_trigger_misses(tmp_path, side_delay):
+async def test_top_capture_pairs_independently_settled_side(tmp_path, side_delay):
     settings = Settings(_env_file=None, crop_dir=tmp_path)
     dedup = MagicMock(photo_sync=None)
     dedup.store.get_by_track = AsyncMock(return_value=None)
@@ -564,22 +564,24 @@ async def test_top_capture_saves_visible_side_when_side_trigger_misses(tmp_path,
         saved.set()
 
     pipeline._save_side_capture = save_side
-    top_boxes = iter([(0, 10, 80, 100), (45, 10, 125, 100)])
+    top_boxes = iter([(0, 10, 80, 100)] + [(45, 10, 125, 100)] * 3)
     pipeline._detector = SimpleNamespace(process=lambda _: [
         SimpleNamespace(parcel_id=1, bbox=next(top_boxes), conf=0.9),
     ])
+    side_boxes = iter([(0, 30, 100, 95)] + [(45, 30, 145, 95)] * 3)
     pipeline._side_detector = SimpleNamespace(process=lambda _: [
-        SimpleNamespace(parcel_id=2, bbox=(180, 30, 350, 95), conf=0.9),
+        SimpleNamespace(parcel_id=2, bbox=next(side_boxes), conf=0.9),
     ])
     top = np.zeros((200, 400, 3), dtype=np.uint8)
     side = np.full_like(top, (12, 34, 56))
-    for _ in range(2):
+    for _ in range(4):
         await pipeline._process_track_frame({"top": top})
     top_seconds = pipeline._pending_top[0]["time"]
     pipeline._match_track_captures(top_seconds + side_delay)
     assert len(pipeline._pending_top) == 1
-    await pipeline._process_side_track_frame(side, top_seconds + side_delay, "batch")
-    assert not pipeline._pending_side  # Side track first appeared past the entry zone.
+    for offset in (-0.15, -0.10, -0.05, 0):
+        await pipeline._process_side_track_frame(side, top_seconds + side_delay + offset, "batch")
+    assert len(pipeline._pending_side) == 1
     pipeline._match_track_captures(top_seconds + side_delay + 2 * settings.capture.pairing_max_skew_s + 0.1)
     await asyncio.wait_for(saved.wait(), timeout=3)
 
@@ -587,7 +589,7 @@ async def test_top_capture_saves_visible_side_when_side_trigger_misses(tmp_path,
     path = tmp_path / "batch/seq_1_side.png"
     assert tuple(cv2.imread(str(path), cv2.IMREAD_UNCHANGED)[0, 0]) == (12, 34, 56, 255)
     assert (tmp_path / "batch/seq_1_top.png").exists()
-    assert not pipeline._side_capture_samples
+    assert not pipeline._pending_side
 
 
 async def test_missing_side_leaves_awb_waiting(tmp_path):
@@ -605,12 +607,12 @@ async def test_missing_side_leaves_awb_waiting(tmp_path):
         done.set()
 
     pipeline._capture_with_effect = capture_and_signal
-    boxes = iter([(0, 10, 80, 100), (45, 10, 125, 100)])
+    boxes = iter([(0, 10, 80, 100)] + [(45, 10, 125, 100)] * 3)
     pipeline._detector = SimpleNamespace(process=lambda _: [
         SimpleNamespace(parcel_id=1, bbox=next(boxes), conf=0.9),
     ])
     top = np.zeros((200, 400, 3), dtype=np.uint8)
-    for _ in range(2):
+    for _ in range(4):
         await pipeline._process_track_frame({"top": top})
     top_time = pipeline._pending_top[0]["time"]
     pipeline._match_track_captures(top_time + 2 * settings.capture.pairing_max_skew_s + 0.1)
@@ -638,10 +640,10 @@ def test_pairing_resolves_competing_top_detections_by_belt_position():
     assert paired == [3]
 
 
-async def test_side_capture_uses_complete_silhouette_and_best_clearance():
+async def test_side_capture_uses_first_complete_silhouette():
     pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
     pipeline.session.batch_id = "batch"
-    box = iter([(65, 135, 195, 205), (90, 135, 240, 205), (135, 135, 280, 205), (200, 135, 350, 205)])
+    box = iter([(0, 135, 195, 205), (0, 135, 240, 205), (200, 135, 350, 205)])
     pipeline._side_detector = SimpleNamespace(process=lambda _: [
         SimpleNamespace(parcel_id=1, bbox=next(box), conf=0.9),
     ])
@@ -656,11 +658,9 @@ async def test_side_capture_uses_complete_silhouette_and_best_clearance():
     pipeline._pending_top.append({"batch_id": "batch", "time": 10.20, "seq": 3})
     await pipeline._process_side_track_frame(frame(0, 205), 10.0, "batch")
     await pipeline._process_side_track_frame(frame(0, 260), 10.1, "batch")
-    assert not pipeline._pending_side and not pipeline._side_capture_samples
+    assert not pipeline._pending_side
 
-    await pipeline._process_side_track_frame(frame(12, 318), 10.20, "batch")
-    assert len(pipeline._pending_side) == 1
-    await pipeline._process_side_track_frame(frame(100, 406), 10.30, "batch")
+    await pipeline._process_side_track_frame(frame(100, 406), 10.20, "batch")
     assert len(pipeline._pending_side) == 1
     pipeline._match_track_captures(11.0)
     crop, = paired
@@ -687,7 +687,7 @@ def test_pairing_recovers_side_first_after_regular_window_with_belt_overlap():
     assert paired == [3]
 
 
-async def test_wide_flat_top_capture_triggers_as_soon_as_both_ends_clear():
+async def test_wide_flat_top_captures_on_first_full_frame():
     pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
     pipeline.session.batch_id = "batch"
     boxes = iter([(0, 210, 621, 302), (4, 210, 625, 302), (31, 210, 652, 302)])
@@ -713,7 +713,7 @@ async def test_last_parcel_can_stop_before_normal_capture_margin(view):
     pipeline._capture_with_effect = AsyncMock()
     detector = "_detector" if view == "top" else "_side_detector"
     # Detector boxes look clear on the second frame while the silhouette still touches the edge.
-    boxes = iter([(0, 80, 179, 159), (16, 80, 179, 159), (16, 80, 195, 159), (16, 80, 195, 159)])
+    boxes = iter([(0, 80, 179, 159), (16, 80, 179, 159)] + [(16, 80, 195, 159)] * 3)
     setattr(pipeline, detector, SimpleNamespace(process=lambda _: [
         SimpleNamespace(parcel_id=1, bbox=next(boxes), conf=0.9),
     ]))
@@ -728,7 +728,7 @@ async def test_last_parcel_can_stop_before_normal_capture_margin(view):
         await pipeline._process_track_frame({view: frame(left)})
         assert not pipeline._pending_top and not pipeline._pending_side
 
-    for left in (16, 16):
+    for left in (16, 16, 16):
         await pipeline._process_track_frame({view: frame(left)})
     if view == "top":
         assert len(pipeline._pending_top) == 1
@@ -741,26 +741,25 @@ async def test_last_parcel_can_stop_before_normal_capture_margin(view):
 
 
 @pytest.mark.parametrize("view", ["top", "side"])
-@pytest.mark.parametrize("entry", [(0, 2), (10, 13)])
-async def test_last_parcel_stable_before_padding_margin_without_silhouette(view, entry):
+@pytest.mark.parametrize("entry", [(0, 2), (5, 8)])
+async def test_first_full_frame_before_padding_margin_without_silhouette(view, entry):
     pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
     pipeline.session.batch_id = "batch"
     pipeline._capture_with_effect = AsyncMock()
     frame = np.zeros((480, 720, 3), np.uint8)
     boxes = iter([
         (entry[0], 80, entry[0] + 179, 159), (entry[1], 80, entry[1] + 179, 159),
-        (16, 80, 195, 159), (16, 80, 195, 159), (16, 80, 195, 159), (16, 80, 195, 159),
+        (16, 80, 195, 159),
     ])
     detector = "_detector" if view == "top" else "_side_detector"
     setattr(pipeline, detector, SimpleNamespace(process=lambda _: [
         SimpleNamespace(parcel_id=1, bbox=next(boxes), conf=0.9),
     ]))
 
-    for _ in range(4):
-        await pipeline._process_track_frame({view: frame})
-        assert not pipeline._pending_top and not pipeline._pending_side
     for _ in range(2):
         await pipeline._process_track_frame({view: frame})
+        assert not pipeline._pending_top and not pipeline._pending_side
+    await pipeline._process_track_frame({view: frame})
 
     if view == "top":
         await asyncio.sleep(0)
@@ -798,7 +797,7 @@ def test_pairing_rejects_previously_paired_side_image_under_new_track_id(tmp_pat
 
 
 @pytest.mark.parametrize("view", ["top", "side"])
-async def test_capture_when_tracking_starts_after_entry_zone(view):
+async def test_does_not_capture_track_acquired_in_middle_of_belt(view):
     pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
     pipeline.session.batch_id = "batch"
     pipeline._capture_with_effect = AsyncMock()
@@ -814,10 +813,8 @@ async def test_capture_when_tracking_starts_after_entry_zone(view):
     for _ in range(3):
         await pipeline._process_track_frame({view: frame})
     await asyncio.sleep(0)
-    if view == "top":
-        pipeline._capture_with_effect.assert_awaited_once()
-    else:
-        assert len(pipeline._pending_side) == 1
+    pipeline._capture_with_effect.assert_not_awaited()
+    assert not pipeline._pending_top and not pipeline._pending_side
 
 
 async def test_incoming_parcel_can_replace_previous_position_without_recapture():
@@ -840,14 +837,16 @@ async def test_incoming_parcel_can_replace_previous_position_without_recapture()
         await asyncio.sleep(0)
 
     await observe(("A", 0))
-    await observe(("A", 50))
+    for _ in range(3):
+        await observe(("A", 50))
     assert [call.args[0].parcel_id for call in pipeline._capture_with_effect.await_args_list] == [1]
 
-    # B occupies A's previous coordinates, while A jumps beyond the IoU window.
-    await observe(("B", 50), ("A", 208))
+    # B enters at the left edge as A jumps beyond the IoU window.
+    await observe(("B", 0), ("A", 208))
     assert pipeline.overlays[1].x1 == pytest.approx(208, abs=2)
-    await observe(("B", 90), ("A", 234))
-    await observe(("B", 90), ("A", 265))
+    await observe(("B", 25), ("A", 234))
+    for _ in range(3):
+        await observe(("B", 50), ("A", 265))
     assert [call.args[0].parcel_id for call in pipeline._capture_with_effect.await_args_list] == [1, 2]
 
 
@@ -864,3 +863,67 @@ async def test_thin_top_crop_keeps_native_pixels_and_reaches_capture_storage(tmp
     patch = pipeline._prepare_top_capture.await_args.args[-1]
     assert patch.shape[0] >= 32
     assert np.count_nonzero(patch[:, :, 0] == 70) == 11 * 91
+
+
+@pytest.mark.parametrize("view", ["top", "side"])
+async def test_new_left_edge_parcel_wins_even_if_pushed_parcel_gets_new_id(view):
+    pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._capture_with_effect = AsyncMock()
+    observations = []
+    detector = "_detector" if view == "top" else "_side_detector"
+    setattr(pipeline, detector, SimpleNamespace(process=lambda _: observations))
+    frame = np.full((480, 720, 3), 220, np.uint8)
+
+    async def observe(*parcels):
+        image = frame.copy()
+        observations[:] = [SimpleNamespace(parcel_id=track, bbox=(left, 80, left + 99, 150), conf=0.9)
+                           for track, left, _ in parcels]
+        y0, _ = pipeline._track_roi_rows(frame.shape[0], view)
+        for _, left, color in parcels:
+            image[y0 + 80:y0 + 151, left:left + 100] = color
+        await pipeline._process_track_frame({view: image})
+
+    def captured_ids():
+        if view == "top":
+            return [slot["seq"] for slot in pipeline._pending_top]
+        return [slot["track_id"] for slot in pipeline._pending_side]
+
+    await observe((1, 0, 60))
+    for _ in range(3):
+        await observe((1, 35, 60))
+    assert captured_ids() == [1]
+
+    # Track 9 is the same physical parcel as 1 after the detector loses its ID.
+    await observe((9, 180, 60), (2, 0, 100))
+    assert captured_ids() == [1]
+    await observe((9, 220, 60), (2, 20, 100))
+    assert captured_ids() == [1, 2]
+    await observe((9, 260, 60), (2, 40, 100))
+    await observe((9, 260, 60), (2, 65, 100))
+    assert captured_ids() == [1, 2]
+
+
+async def test_leftmost_eligible_parcel_has_capture_priority():
+    pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._capture_with_effect = AsyncMock()
+    positions = iter([(0, 0), (0, 150), (15, 150), (30, 150)])
+    frame = np.zeros((480, 720, 3), np.uint8)
+
+    def detect(_):
+        left, right = next(positions)
+        return [
+            SimpleNamespace(parcel_id=2, bbox=(right, 180, right + 110, 270), conf=0.9),
+            SimpleNamespace(parcel_id=1, bbox=(left, 70, left + 95, 150), conf=0.9),
+        ]
+
+    pipeline._detector = SimpleNamespace(process=detect)
+    # Both tracks originate at the edge, then the right one clears it first.
+    for _ in range(2):
+        await pipeline._process_track_frame({"top": frame})
+        assert not pipeline._pending_top
+    await pipeline._process_track_frame({"top": frame})
+    assert [slot["seq"] for slot in pipeline._pending_top] == [1]
+    await pipeline._process_track_frame({"top": frame})
+    assert [slot["seq"] for slot in pipeline._pending_top] == [1, 2]
