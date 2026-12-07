@@ -1,7 +1,6 @@
 """Frame sources: HDMI capture device, video file, or synthetic conveyor.
 
-A background reader thread keeps only the latest frame (drop-old policy) so
-slow consumers never build latency.
+A background reader thread supplies a latest preview and a short scan buffer.
 """
 
 from __future__ import annotations
@@ -10,6 +9,7 @@ import logging
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 
 import cv2
 import numpy as np
@@ -17,6 +17,7 @@ import numpy as np
 from .config import CaptureConfig
 
 logger = logging.getLogger(__name__)
+CAMERA_SCAN_BUFFER_S = 0.20
 
 
 class FrameSource(ABC):
@@ -47,6 +48,8 @@ class Cv2FrameSource(FrameSource):
         self._cap: cv2.VideoCapture | None = None
         self._lock = threading.Lock()
         self._frame: np.ndarray | None = None
+        self._scan_frames: deque[tuple[float, np.ndarray]] = deque(maxlen=4)
+        self._next_scan_at = 0.0
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
@@ -67,7 +70,14 @@ class Cv2FrameSource(FrameSource):
         if self._cfg.source_kind == "device":
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cfg.width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cfg.height)
-            cap.set(cv2.CAP_PROP_FPS, self._cfg.fps)
+            accepted = cap.set(cv2.CAP_PROP_FPS, self._cfg.fps)
+            reported = cap.get(cv2.CAP_PROP_FPS)
+            logger.info("HDMI capture %s FPS: requested=%s driver=%s accepted=%s",
+                        self._cfg.source, self._cfg.fps, reported or "unknown", accepted)
+        with self._lock:
+            self._frame = None
+            self._scan_frames.clear()
+            self._next_scan_at = 0.0
         self._cap = cap
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="capture-reader", daemon=True)
@@ -77,6 +87,8 @@ class Cv2FrameSource(FrameSource):
     def _run(self) -> None:
         assert self._cap is not None
         last_size = None
+        sample_start = time.monotonic()
+        sample_frames = 0
         while not self._stop.is_set():
             ok, frame = self._cap.read()
             if not ok:
@@ -86,6 +98,14 @@ class Cv2FrameSource(FrameSource):
                 time.sleep(0.05)
                 continue
             if self._cfg.source_kind == "device":
+                sample_frames += 1
+                now = time.monotonic()
+                elapsed = now - sample_start
+                if elapsed >= 5:
+                    measured = sample_frames / elapsed
+                    logger.info("HDMI capture %s FPS: measured=%.1f requested=%s",
+                                self._cfg.source, measured, self._cfg.fps)
+                    sample_start, sample_frames = now, 0
                 height, width = frame.shape[:2]
                 size = (width, height)
                 if size != last_size:
@@ -95,10 +115,36 @@ class Cv2FrameSource(FrameSource):
                     last_size = size
             with self._lock:
                 self._frame = frame
+                if self._cfg.source_kind == "device":
+                    self._buffer_scan_frame(now, frame)
 
     def read(self) -> np.ndarray | None:
         with self._lock:
             return None if self._frame is None else self._frame.copy()
+
+    def _buffer_scan_frame(self, captured_at: float, frame: np.ndarray) -> None:
+        interval = 1.0 / max(1, self._cfg.fps)
+        if captured_at + 0.001 < self._next_scan_at:
+            return
+        if captured_at - self._next_scan_at >= interval:
+            self._next_scan_at = captured_at
+        self._next_scan_at += interval
+        self._scan_frames.append((captured_at, frame))
+
+    def clear_scan_buffer(self) -> None:
+        with self._lock:
+            self._scan_frames.clear()
+
+    def read_for_scan(self) -> tuple[float, np.ndarray] | None:
+        """Take the oldest recent scan frame once, in camera acquisition order."""
+        with self._lock:
+            cutoff = time.monotonic() - CAMERA_SCAN_BUFFER_S
+            while self._scan_frames and self._scan_frames[0][0] < cutoff:
+                self._scan_frames.popleft()
+            if not self._scan_frames:
+                return None
+            captured_at, frame = self._scan_frames.popleft()
+        return captured_at, frame.copy()
 
     def stop(self) -> None:
         self._stop.set()

@@ -1058,3 +1058,122 @@ async def test_skips_parcel_that_first_clears_after_leaving_left_capture_zone(vi
     await asyncio.sleep(0)
     pipeline._capture_with_effect.assert_not_awaited()
     assert not pipeline._pending_top and not pipeline._pending_side
+
+
+@pytest.mark.parametrize("view", ["top", "side"])
+@pytest.mark.parametrize("edge_detected", [False, True])
+async def test_left_parcel_captures_when_tracker_assigns_id_after_it_clears_edge(view, edge_detected):
+    pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._capture_with_effect = AsyncMock()
+    detector = "_detector" if view == "top" else "_side_detector"
+    old = SimpleNamespace(parcel_id=8, bbox=(200, 80, 300, 145), conf=0.99)
+    clipped = SimpleNamespace(parcel_id=1, bbox=(0, 80, 79, 145), conf=0.99)
+    full = SimpleNamespace(parcel_id=2, bbox=(55, 80, 174, 145), conf=0.99)
+    swapped = SimpleNamespace(parcel_id=3, bbox=full.bbox, conf=0.99)
+    detections = iter([[clipped] if edge_detected else [], [old, full], [old, swapped]])
+    setattr(pipeline, detector, SimpleNamespace(process=lambda _: next(detections)))
+    y0, _ = pipeline._track_roi_rows(480, view)
+
+    for left, right in ((0, 80), (55, 175), (55, 175)):
+        image = np.full((480, 720, 3), 220, np.uint8)
+        image[y0 + 80:y0 + 146, left:right] = 70
+        await pipeline._process_track_frame({view: image})
+    await asyncio.sleep(0)
+
+    if view == "top":
+        pipeline._capture_with_effect.assert_awaited_once()
+        assert pipeline._capture_with_effect.await_args.args[0].parcel_id == 2
+    else:
+        assert [slot["track_id"] for slot in pipeline._pending_side] == [2]
+
+
+@pytest.mark.parametrize("view", ["top", "side"])
+@pytest.mark.parametrize("already_present", [False, True])
+async def test_first_complete_detection_requires_visible_entry_from_clear_belt(view, already_present):
+    pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._capture_with_effect = AsyncMock()
+    detector = "_detector" if view == "top" else "_side_detector"
+    old = SimpleNamespace(parcel_id=1, bbox=(315, 80, 460, 145), conf=0.99)
+    new = SimpleNamespace(parcel_id=4, bbox=(61, 80, 190, 145), conf=0.99)
+    changed_id = SimpleNamespace(parcel_id=5, bbox=new.bbox, conf=0.99)
+    detections = iter([[old], [old, new], [old, changed_id]])
+    setattr(pipeline, detector, SimpleNamespace(process=lambda _: next(detections)))
+    y0, _ = pipeline._track_roi_rows(480, view)
+
+    for present in (already_present, True, True):
+        image = np.full((480, 720, 3), 220, np.uint8)
+        image[y0 + 80:y0 + 146, 315:461] = 90
+        if present:
+            image[y0 + 80:y0 + 146, 61:191] = (35, 135, 230)
+        await pipeline._process_track_frame({view: image})
+    await asyncio.sleep(0)
+
+    expected = [] if already_present else [4]
+    if view == "top":
+        assert [call.args[0].parcel_id for call in pipeline._capture_with_effect.await_args_list] == expected
+    else:
+        assert [slot["track_id"] for slot in pipeline._pending_side] == expected
+
+
+async def test_buffered_views_pair_by_their_own_acquisition_times(monkeypatch):
+    pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._capture_with_effect = AsyncMock()
+    boxes = iter([(0, 80, 90, 150), (35, 80, 125, 150)])
+    side_boxes = iter([(0, 80, 95, 150), (35, 80, 130, 150)])
+    pipeline._detector = SimpleNamespace(process=lambda _: [SimpleNamespace(parcel_id=1, bbox=next(boxes), conf=0.9)])
+    pipeline._side_detector = SimpleNamespace(process=lambda _: [
+        SimpleNamespace(parcel_id=2, bbox=next(side_boxes), conf=0.9),
+    ])
+    monkeypatch.setattr(pipeline_module.time, "monotonic", lambda: 10.2)
+    frame = np.zeros((480, 720, 3), np.uint8)
+    await pipeline._process_track_frame({"top": frame, "side": frame}, camera_times={"top": 10.0, "side": 10.04})
+    await pipeline._process_track_frame({"top": frame, "side": frame}, camera_times={"top": 10.05, "side": 10.10})
+    top, = pipeline._pending_top
+    side, = pipeline._pending_side
+    assert (top["time"], side["time"]) == (10.05, 10.10)
+
+
+@pytest.mark.parametrize("view", ["top", "side"])
+async def test_small_colored_parcel_triggers_from_entry_when_yolo_misses(view):
+    settings = Settings(_env_file=None, track_roi={"top_start": 0, "top_end": 1, "side_start": 0, "side_end": 1})
+    pipeline = Pipeline(settings, MagicMock(), MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._capture_with_effect = AsyncMock()
+    detector = ParcelTracker(settings.detector, SimpleNamespace(process=lambda _: []), side=view == "side")
+    setattr(pipeline, "_detector" if view == "top" else "_side_detector", detector)
+
+    for left in (0, 16):
+        frame = np.full((360, 640, 3), 220, np.uint8)
+        frame[220:232, left:left + 25] = (130, 90, 55)
+        frame[215:230, 190:225] = 60  # Small gray noise elsewhere on the image.
+        await pipeline._process_track_frame({view: frame})
+    await asyncio.sleep(0)
+
+    if view == "top":
+        pipeline._capture_with_effect.assert_awaited_once()
+        assert len(pipeline._pending_top) == 1
+    else:
+        assert len(pipeline._pending_side) == 1
+
+
+async def test_local_top_and_side_tracking_run_concurrently():
+    pipeline = Pipeline(Settings(_env_file=None), MagicMock(), MagicMock(), MagicMock())
+    top_started = asyncio.Event()
+    side_started = asyncio.Event()
+
+    async def top(*_):
+        top_started.set()
+        await side_started.wait()
+
+    async def side(*_):
+        side_started.set()
+        await top_started.wait()
+
+    pipeline._process_top_track_frame = top
+    pipeline._process_side_track_frame = side
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+
+    await asyncio.wait_for(pipeline._process_track_frame({"top": frame, "side": frame}), timeout=1)

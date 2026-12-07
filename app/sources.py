@@ -59,6 +59,7 @@ class SourceManager:
             self._running = True
             self._synth.start()
             for view, src in self._cams.items():
+                src.clear_scan_buffer()
                 src.start()
             logger.info("sources started: %s", self._kinds)
 
@@ -108,7 +109,7 @@ class SourceManager:
         self._screen[view].push(data)
 
     # -- frames ----------------------------------------------------------------
-    def read_frames(self) -> dict[str, "object"] | None:
+    def read_frames(self, *, camera_times: dict[str, float] | None = None) -> dict[str, "object"] | None:
         """Latest frame per view (dict of numpy arrays), or None bila kosong."""
         with self._lock:
             kinds = dict(self._kinds)
@@ -127,9 +128,14 @@ class SourceManager:
                 if f is not None:
                     frames[v] = f
             elif kind.startswith("camera:") and v in cams:
-                f = cams[v].read()
-                if f is not None:
-                    frames[v] = f
+                if camera_times is None:
+                    f = cams[v].read()
+                    if f is not None:
+                        frames[v] = f
+                else:
+                    captured = cams[v].read_for_scan()
+                    if captured is not None:
+                        camera_times[v], frames[v] = captured
         return frames or None
 
     # -- status & probing --------------------------------------------------------

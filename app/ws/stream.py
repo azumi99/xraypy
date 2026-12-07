@@ -27,7 +27,14 @@ from ..warehouse import warehouse_context
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["stream"])
 
-FRAME_INTERVAL_S = 1 / 10  # max 10 fps to the browser
+FRAME_INTERVAL_S = 1 / 30  # Host WebSocket preview only.
+
+
+def _encode_preview(frame):
+    if frame is None:
+        return None
+    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    return base64.b64encode(buf).decode("ascii") if ok else None
 
 
 @router.websocket("/ws/push/{view}")
@@ -87,7 +94,8 @@ async def stream(ws: WebSocket) -> None:
         if getattr(getattr(ws.app, "state", None), "awb_waiting_notifications", False):
             await ws.send_json({"type": "awb.waiting_live", "available": True})
         last_frame = 0.0
-        had_preview = False
+        previous_frame = previous_side = None
+        top_jpeg = side_jpeg = None
         next_account_check = asyncio.get_running_loop().time() + 5
         while True:
             if not authorized(ws):
@@ -109,23 +117,20 @@ async def stream(ws: WebSocket) -> None:
                 show_preview = pipeline is not None and "/live" in menus
                 frame = pipeline.latest_annotated() if show_preview else None
                 side = pipeline.latest_annotated_side() if show_preview else None
-                has_preview = frame is not None or side is not None
-                if has_preview or had_preview:
+                if frame is not previous_frame or side is not previous_side:
                     msg: dict = {
                         "type": "frame",
-                        "data": None,
                         "overlays": pipeline.overlay_states() if frame is not None else [],
                     }
-                    if frame is not None:
-                        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
-                        if ok:
-                            msg["data"] = base64.b64encode(buf.tobytes()).decode("ascii")
-                    if side is not None:
-                        ok2, buf2 = cv2.imencode(".jpg", side, [cv2.IMWRITE_JPEG_QUALITY, 70])
-                        if ok2:
-                            msg["side"] = base64.b64encode(buf2.tobytes()).decode("ascii")
+                    if frame is not previous_frame:
+                        top_jpeg = await asyncio.to_thread(_encode_preview, frame)
+                    if side is not previous_side:
+                        side_jpeg = await asyncio.to_thread(_encode_preview, side)
+                    msg["data"] = top_jpeg
+                    if side_jpeg is not None:
+                        msg["side"] = side_jpeg
                     await ws.send_json(msg)
-                had_preview = has_preview
+                    previous_frame, previous_side = frame, side
                 last_frame = now
             if event is not None and ("/live" in menus or event["type"].startswith(("awb.", "parcel.", "session."))):
                 await ws.send_json(event)

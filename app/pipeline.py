@@ -208,6 +208,8 @@ class Pipeline:
         self._track_states: dict[int, dict] = {}  # track_id -> {hits, captured}
         self._side_track_states: dict[int, dict] = {}
         self._track_startup_views: set[str] = set()
+        self._track_edge_entries: dict[str, tuple] = {}
+        self._track_entry_frames: dict[str, tuple[float, np.ndarray]] = {}
         self._pending_top = deque()
         self._pending_side = deque()
         self._last_awb_decision: asyncio.Future | None = None
@@ -251,6 +253,8 @@ class Pipeline:
         self._track_states.clear()
         self._side_track_states.clear()
         self._track_startup_views = {"top", "side"}
+        self._track_edge_entries.clear()
+        self._track_entry_frames.clear()
         self._clear_pending_top()
         self._pending_side.clear()
         self._paired_side_images.clear()
@@ -301,6 +305,8 @@ class Pipeline:
         self._track_states.clear()
         self._side_track_states.clear()
         self._track_startup_views.clear()
+        self._track_edge_entries.clear()
+        self._track_entry_frames.clear()
         self._clear_pending_top()
         self._pending_side.clear()
         self._paired_side_images.clear()
@@ -317,18 +323,34 @@ class Pipeline:
     # -- main loop -----------------------------------------------------------
     async def _run_loop(self) -> None:
         interval = 1.0 / min(self._settings.capture.fps, 30)
+        track_mode = self._settings.pipeline_mode == "track"
+        from .capture import CAMERA_SCAN_BUFFER_S
+
+        sample_started = time.monotonic()
+        top_frames = side_frames = 0
         while self.session.running:
             try:
-                frames = await asyncio.to_thread(self._sources.read_frames)
+                camera_times = {} if track_mode else None
+                frames = await asyncio.to_thread(self._sources.read_frames, camera_times=camera_times)
                 if frames is None:
-                    self._annotated = self._annotated_side = None
-                    self._match_track_captures(time.monotonic())
-                    await asyncio.sleep(interval)
+                    if not track_mode:
+                        self._annotated = self._annotated_side = None
+                    self._match_track_captures(time.monotonic() - (CAMERA_SCAN_BUFFER_S if track_mode else 0))
+                    await asyncio.sleep(0.005 if track_mode else interval)
                     continue
-                if self._settings.pipeline_mode == "strip":
-                    await self._process_strip_frame(frames)
+                if track_mode:
+                    await self._process_track_frame(frames, keep_preview=True, camera_times=camera_times)
+                    top_frames += "top" in frames
+                    side_frames += "side" in frames
+                    now = time.monotonic()
+                    elapsed = now - sample_started
+                    if elapsed >= 5:
+                        logger.info("X-ray tracking FPS: top=%.1f side=%.1f target=%s",
+                                    top_frames / elapsed, side_frames / elapsed, self._settings.capture.fps)
+                        sample_started = now
+                        top_frames = side_frames = 0
                 else:
-                    await self._process_track_frame(frames)
+                    await self._process_strip_frame(frames)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — one bad frame must not kill the session
@@ -592,23 +614,80 @@ class Pipeline:
                 bounds = min(x1, left), min(y1, top), max(x2, right), max(y2, bottom)
         return bounds
 
-    def _track_startup_frame(self, view, parcels, width):
+    @staticmethod
+    def _clipped_entry_silhouettes(silhouettes, shape):
+        h, w = shape[:2]
+        edge = max(1, round(w * 6 / 640))
+        return [box for box in silhouettes
+                if box[0] <= edge and box[2] - box[0] >= w * 0.025
+                and h * 0.02 <= box[3] - box[1] <= h * 0.80 and box[2] < w * 0.85]
+
+    def _track_startup_frame(self, view, parcels, shape, clipped):
         if view not in self._track_startup_views:
             return False
-        edge = max(1, round(width * 6 / 640))
-        if not any(getattr(det, "observed", True) and det.bbox[0] <= edge for det in parcels):
+        edge = max(1, round(shape[1] * 6 / 640))
+        if not clipped and not any(getattr(det, "observed", True) and det.bbox[0] <= edge for det in parcels):
             self._track_startup_views.remove(view)
             logger.info("capture entry armed batch=%s view=%s", self.session.batch_id, view)
         return True
 
-    def _track_capture_trigger(self, det, state, shape, silhouettes, *, startup_frame=False, side_belt_edge=False):
+    def _track_edge_entry(self, view, parcels, states, frame, clipped, now, startup_frame):
+        h, w = frame.shape[:2]
+        # Compare a small strip covering the entry and the first complete parcel.
+        entry_width = max(1, round(w * 0.30))
+        strip = cv2.resize(frame[:, :entry_width], (96, 120), interpolation=cv2.INTER_AREA)
+        previous = self._track_entry_frames.get(view)
+        self._track_entry_frames[view] = (now, strip)
+        if startup_frame:
+            return None
+        edge = max(1, round(w * 6 / 640))
+        observed = [det for det in parcels if getattr(det, "observed", True)]
+        leftmost = min(observed, key=lambda det: (det.bbox[0], det.parcel_id), default=None)
+        if leftmost is not None and leftmost.bbox[0] <= edge:
+            state = states.get(leftmost.parcel_id, {})
+            if state.get("new_entry", True) and not state.get("captured"):
+                self._track_edge_entries[view] = (now, leftmost.bbox, leftmost.parcel_id)
+            return None
+        if len(clipped) == 1:
+            self._track_edge_entries[view] = (now, clipped[0], None)
+            return None
+        if leftmost is None or leftmost.parcel_id in states:
+            return None
+        left, top, right, bottom = leftmost.bbox
+        if left > w * 0.10:
+            return None
+        entry = self._track_edge_entries.get(view)
+        if entry is not None:
+            seen_at, box, owner = entry
+            if now - seen_at > 1.0:
+                self._track_edge_entries.pop(view, None)
+            elif not any(det.parcel_id == owner for det in observed):
+                overlap = min(bottom, box[3]) - max(top, box[1])
+                if (overlap >= 0.65 * max(bottom - top, box[3] - box[1])
+                        and right - left >= 0.80 * (box[2] - box[0])):
+                    return box[0]
+
+        # A fast entry may miss the clipped frame entirely. Require the previous
+        # live image to show a clear belt under this newly detected parcel.
+        if previous is not None and now - previous[0] <= 0.75:
+            x1, x2 = round(left * 96 / entry_width), min(96, round((right + 1) * 96 / entry_width))
+            y1, y2 = round(top * 120 / h), min(120, round((bottom + 1) * 120 / h))
+            before = previous[1][y1:y2, x1:x2]
+            after = strip[y1:y2, x1:x2]
+            if (before.size and np.mean(before.min(axis=2) >= 170) >= 0.95
+                    and np.mean(cv2.absdiff(before, after).max(axis=2) >= 30) >= 0.20):
+                return 0
+        return None
+
+    def _track_capture_trigger(self, det, state, shape, silhouettes, *, startup_frame=False,
+                               entry_hint=None, side_belt_edge=False):
         bounds = self._capture_bounds(det.bbox, silhouettes)
         h, w = shape[:2]
         left, top, right, bottom = bounds
         edge = max(1, round(w * 6 / 640))
         # Only the first actual observation can qualify this track as a new entry.
         # Reacquiring an old parcel in the middle of the belt must never arm it.
-        entry_x = state.setdefault("entry_x", det.bbox[0])
+        entry_x = state.setdefault("entry_x", det.bbox[0] if entry_hint is None else entry_hint)
         new_entry = state.setdefault("new_entry", not startup_frame and entry_x <= edge)
         eligible = new_entry and not state["captured"]
         visible = (min(left, w - 1 - right) >= edge and top >= max(1, round(h * 6 / 360))
@@ -618,38 +697,64 @@ class Pipeline:
         near_left_edge = left <= w * 0.10
         return bounds, eligible and visible and moved_right and near_left_edge
 
-    async def _process_track_frame(self, frames: dict[str, np.ndarray]) -> None:
-        from .detector import ParcelDetection, ParcelTracker, capture_silhouettes, make_detector
+    async def _process_track_frame(self, frames: dict[str, np.ndarray], *, keep_preview: bool = False,
+                                   camera_times: dict[str, float] | None = None) -> None:
+        from .capture import CAMERA_SCAN_BUFFER_S
 
-        captured_at = time.monotonic()
+        now = time.monotonic()
+        captured_at = camera_times.get("top", now) if camera_times is not None else now
+        side_captured_at = camera_times.get("side", now) if camera_times is not None else now
         batch_id = self.session.batch_id
-        self._match_track_captures(captured_at)
+        self._match_track_captures(now - (CAMERA_SCAN_BUFFER_S if camera_times is not None else 0))
         top = frames.get("top")
         side = frames.get("side")
-        if top is None:
-            self._annotated = None
-            if side is not None:
-                await self._process_side_track_frame(side, captured_at, batch_id)
-            else:
+        if not keep_preview:
+            if top is None:
+                self._annotated = None
+            if side is None:
                 self._annotated_side = None
-            return
+        if top is None:
+            if side is not None:
+                await self._process_side_track_frame(side, side_captured_at, batch_id)
+        elif side is None:
+            await self._process_top_track_frame(top, captured_at, batch_id)
+        else:
+            # Each view owns a separate detector. Finish both before reading the
+            # next frames so a detector never processes two frames concurrently.
+            results = await asyncio.gather(
+                self._process_top_track_frame(top, captured_at, batch_id),
+                self._process_side_track_frame(side, side_captured_at, batch_id),
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+
+    async def _process_top_track_frame(self, top: np.ndarray, captured_at: float, batch_id: str | None) -> None:
+        from .detector import ParcelDetection, ParcelTracker, capture_silhouettes, make_detector
+
         full_top = top
         top_shape = full_top.shape
         top_y0, top_y1 = self._track_roi_rows(top_shape[0], "top")
         top = full_top[top_y0:top_y1]
         if not hasattr(self, "_detector"):
-            self._detector = ParcelTracker(self._settings.detector, make_detector(self._settings.detector))
+            backend = await asyncio.to_thread(make_detector, self._settings.detector)
+            self._detector = ParcelTracker(self._settings.detector, backend)
         delta = self._track_reference_delta(top, "top", top_shape)
         if self._settings.detector.top_reference_merge and delta is not None:
             parcels = await asyncio.to_thread(self._detector.process, top, reference_delta=delta)
         else:
             parcels = await asyncio.to_thread(self._detector.process, top)
-        silhouettes = (await asyncio.to_thread(capture_silhouettes, top)
-                       if any(getattr(det, "observed", True) for det in parcels) else [])
+        observed_top = any(getattr(det, "observed", True) for det in parcels)
+        silhouettes = await asyncio.to_thread(capture_silhouettes, top if observed_top else top[:, :top.shape[1] // 4 or 1])
         self._annotated_source = top
 
         W = top.shape[1]
-        startup_frame = self._track_startup_frame("top", parcels, W)
+        clipped = self._clipped_entry_silhouettes(silhouettes, top.shape)
+        startup_frame = self._track_startup_frame("top", parcels, top.shape, clipped)
+        entry_hint = self._track_edge_entry(
+            "top", parcels, self._track_states, top, clipped, captured_at, startup_frame,
+        )
         seen: set[int] = set()
         leftmost = True
         for det in sorted(parcels, key=lambda parcel: (parcel.bbox[0], parcel.parcel_id)):
@@ -672,12 +777,14 @@ class Pipeline:
                 ov.conf = det.conf
             bounds, ready = self._track_capture_trigger(
                 det, st, top.shape, silhouettes, startup_frame=startup_frame,
+                entry_hint=entry_hint if leftmost else None,
             )
             capturing = ready and leftmost
             leftmost = False
             if capturing:
                 left, upper, right, lower = bounds
                 st["captured"] = True
+                self._track_edge_entries.pop("top", None)
                 st["capturing"] = True
                 slot = {"batch_id": batch_id, "seq": det.parcel_id, "decision": None, "side": None, "time": captured_at, "captured_at": datetime.now().astimezone()}
                 slot["side_ready"] = asyncio.get_running_loop().create_future()
@@ -697,11 +804,6 @@ class Pipeline:
         annotated_top = full_top.copy()
         annotated_top[top_y0:top_y1] = self._annotate_track(top, delta=delta)
         self._annotated = annotated_top
-        # The side view has its own tracker and coordinate system.
-        if side is not None:
-            await self._process_side_track_frame(side, captured_at, batch_id)
-        else:
-            self._annotated_side = None
 
     async def _process_side_track_frame(self, side: np.ndarray, captured_at: float | None = None, batch_id: str | None = None) -> None:
         from .detector import ParcelTracker, make_detector, capture_silhouettes
@@ -713,7 +815,8 @@ class Pipeline:
         roi_start, roi_end = self._track_roi_rows(full_side.shape[0], "side")
         side = full_side[roi_start:roi_end]
         if not hasattr(self, "_side_detector"):
-            self._side_detector = ParcelTracker(self._settings.detector, make_detector(self._settings.detector), side=True)
+            backend = await asyncio.to_thread(make_detector, self._settings.detector)
+            self._side_detector = ParcelTracker(self._settings.detector, backend, side=True)
         delta = self._track_reference_delta(side, "side", full_side.shape)
         raw_boxes = []
         kwargs = {"raw_boxes": raw_boxes} if isinstance(self._side_detector, ParcelTracker) else {}
@@ -721,9 +824,13 @@ class Pipeline:
             kwargs["reference_delta"] = delta
         parcels = await asyncio.to_thread(self._side_detector.process, side, **kwargs)
         h, w = side.shape[:2]
-        startup_frame = self._track_startup_frame("side", parcels, w)
-        silhouettes = (await asyncio.to_thread(capture_silhouettes, side)
-                       if any(getattr(det, "observed", True) for det in parcels) else [])
+        observed_side = any(getattr(det, "observed", True) for det in parcels)
+        silhouettes = await asyncio.to_thread(capture_silhouettes, side if observed_side else side[:, :w // 4 or 1])
+        clipped = self._clipped_entry_silhouettes(silhouettes, side.shape)
+        startup_frame = self._track_startup_frame("side", parcels, side.shape, clipped)
+        entry_hint = self._track_edge_entry(
+            "side", parcels, self._side_track_states, side, clipped, captured_at, startup_frame,
+        )
         seen = set()
         overlays = []
         leftmost = True
@@ -741,6 +848,7 @@ class Pipeline:
             st["misses"] = 0
             bounds, ready = self._track_capture_trigger(
                 det, st, side.shape, silhouettes, startup_frame=startup_frame,
+                entry_hint=entry_hint if leftmost else None,
                 side_belt_edge=roi_end < full_side.shape[0],
             )
             capturing = ready and leftmost
@@ -761,6 +869,7 @@ class Pipeline:
                     overlays.append(ParcelOverlay(det.parcel_id, x1, x2, y1=y1, y2=y2, conf=det.conf))
                     continue
                 st["captured"] = True
+                self._track_edge_entries.pop("side", None)
                 self._queue_track_capture(self._pending_side, candidate)
             overlays.append(ParcelOverlay(det.parcel_id, x1, x2, y1=y1, y2=y2, conf=det.conf, capturing=capturing))
         for tid in list(self._side_track_states):
@@ -995,14 +1104,16 @@ class Pipeline:
         batch_id = batch_id or "no-batch"
         x1, y1, x2, y2 = det.bbox
         # Keep thin parcels at source resolution by padding with real pixels.
-        px = max(round((x2 - x1) * 0.15), (32 - (x2 - x1)) // 2)
-        py = max(round((y2 - y1) * 0.15), (32 - (y2 - y1)) // 2)
+        minimum = max(32, self._settings.detector.min_crop_side_px)
+        px = max(round((x2 - x1) * 0.15), (minimum - (x2 - x1)) // 2)
+        py = max(round((y2 - y1) * 0.15), (minimum - (y2 - y1)) // 2)
         h, w = frame.shape[:2]
         x1, y1 = max(0, x1 - px), max(0, y1 - py)
         x2, y2 = min(w - 1, x2 + px), min(h - 1, y2 + py)
         # Recover padding on the other side if it was clipped by the frame.
-        x2, y2 = min(w - 1, max(x2, x1 + 31)), min(h - 1, max(y2, y1 + 31))
-        x1, y1 = min(x1, max(0, x2 - 31)), min(y1, max(0, y2 - 31))
+        span = minimum - 1
+        x2, y2 = min(w - 1, max(x2, x1 + span)), min(h - 1, max(y2, y1 + span))
+        x1, y1 = min(x1, max(0, x2 - span)), min(y1, max(0, y2 - span))
         patch = frame[y1 : y2 + 1, x1 : x2 + 1]
         if patch.shape[0] < 32 or patch.shape[1] < 32:
             return

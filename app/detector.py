@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 @dataclass(slots=True)
 class Detection:
     track_id: int
-    mask: np.ndarray  # uint8 binary mask, frame-sized
+    mask: np.ndarray | None  # frame-sized uint8 mask when supplied by the backend
     bbox: tuple[int, int, int, int]  # x1, y1, x2, y2 (tight, frame coords)
     conf: float = 0.0
     cls: int = -1
@@ -57,7 +57,7 @@ class DetectorBackend(ABC):
 
 
 class YoloSegBackend(DetectorBackend):
-    """YOLO12-seg + ByteTrack via ultralytics.track."""
+    """YOLO detections associated across frames by ParcelTracker."""
 
     def __init__(self, cfg: DetectorConfig) -> None:
         from ultralytics import YOLO
@@ -94,47 +94,39 @@ class YoloSegBackend(DetectorBackend):
         return ids
 
     def process(self, frame_bgr: np.ndarray) -> list[Detection]:
-        results = self._model.track(
+        results = self._model.predict(
             frame_bgr,
-            persist=True,
             conf=self._cfg.conf,
             iou=self._cfg.iou,
             classes=self._cls_ids,
-            tracker="bytetrack.yaml",
             verbose=False,
         )
         detections: list[Detection] = []
         if not results:
             return detections
         r = results[0]
-        if r.boxes is None or r.boxes.id is None:
+        if r.boxes is None:
             return detections
         h, w = frame_bgr.shape[:2]
-        for i, tid in enumerate(r.boxes.id.int().tolist()):
-            xyxy = r.boxes.xyxy[i].cpu().numpy()
+        boxes = r.boxes.xyxy.cpu().numpy()
+        confidences = r.boxes.conf.cpu().tolist()
+        classes = r.boxes.cls.cpu().tolist()
+        for i, xyxy in enumerate(boxes):
             x1, y1 = max(0, int(xyxy[0])), max(0, int(xyxy[1]))
             x2, y2 = min(w - 1, int(xyxy[2])), min(h - 1, int(xyxy[3]))
-            mask = np.zeros((h, w), dtype=np.uint8)
-            if r.masks is not None:
-                m = r.masks.data[i].cpu().numpy().astype(np.uint8)
-                if m.shape != (h, w):
-                    m = cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST)
-                mask = (m > 0.5).astype(np.uint8)
-            else:
-                mask[y1 : y2 + 1, x1 : x2 + 1] = 1
             detections.append(
                 Detection(
-                    track_id=tid,
-                    mask=mask,
+                    track_id=i,
+                    mask=None,
                     bbox=(x1, y1, x2, y2),
-                    conf=float(r.boxes.conf[i]),
-                    cls=int(r.boxes.cls[i]),
+                    conf=confidences[i],
+                    cls=int(classes[i]),
                 )
             )
         return detections
 
     def reset(self) -> None:
-        # persist=True keeps state; a fresh session simply continues tracking ids
+        # IDs are owned and reset by ParcelTracker.
         pass
 
 
@@ -221,7 +213,7 @@ class MotionBackend(DetectorBackend):
 
 def make_detector(cfg: DetectorConfig) -> DetectorBackend:
     if cfg.backend == "yolo":
-        logger.info("detector backend: yolo (%s) + ByteTrack", cfg.weights)
+        logger.info("detector backend: yolo (%s)", cfg.weights)
         return YoloSegBackend(cfg)
     logger.info("detector backend: motion (MOG2 + centroid tracker)")
     return MotionBackend(cfg)
@@ -559,8 +551,10 @@ def capture_silhouettes(frame: np.ndarray) -> list[tuple[int, int, int, int]]:
     variation = np.percentile(np.abs(band - background).max(axis=2), 90)
     if variation > 20:
         return []
-    contrast = (background - frame).max(axis=2)
-    mask = (contrast >= max(12, round(2 * variation))).astype(np.uint8)
+    cutoff = np.floor(background - max(12, round(2 * variation))).astype(np.int16)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    for channel in range(frame.shape[2]):
+        mask |= frame[:, :, channel] <= cutoff[:, channel]
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     silhouettes = []
@@ -764,7 +758,14 @@ class ParcelTracker:
             normal = bw >= 45 and bh >= 25 and bw * bh >= 3000
             thin = (min(bw, bh) >= 8 and max(bw, bh) >= 80 and bw * bh >= 1200
                     and cv2.contourArea(contour) >= 0.7 * bw * bh)
-            if not (normal or thin) or bw * bh > 640 * 360 * 0.45:
+            small_entry = False
+            if not (normal or thin) and x <= 64 and bw >= 12 and bh >= 5 and bw * bh >= 80:
+                # Admit compact colored X-ray material near the capture edge.
+                # Require a filled contour to exclude labels and edge noise.
+                if cv2.contourArea(contour) >= 0.55 * bw * bh:
+                    patch = frame_bgr[y * h // 360:(y + bh) * h // 360, x * w // 640:(x + bw) * w // 640]
+                    small_entry = bool(patch.size and np.mean(np.ptp(patch, axis=2) >= 24) >= 0.40)
+            if not (normal or thin or small_entry) or bw * bh > 640 * 360 * 0.45:
                 continue
             if (x <= 3 or x + bw >= 637) and bh >= 360 * 0.8:
                 continue
