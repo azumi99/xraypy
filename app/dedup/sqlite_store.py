@@ -104,7 +104,7 @@ CREATE TABLE IF NOT EXISTS awb (
     total INTEGER,
     label_photo_ref TEXT,
     timecreated TEXT,
-    status_ceisa TEXT NOT NULL DEFAULT 'waiting',
+    status_ceisa TEXT NOT NULL DEFAULT 'queued',
     ceisa_response TEXT,
     batch_id TEXT,
     status TEXT NOT NULL DEFAULT 'WAITING',
@@ -265,14 +265,8 @@ class SqliteStore(IdentityStore):
                     if "timecreated" not in cols:
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN timecreated TEXT")
                     if "status_ceisa" not in cols:
-                        raw.execute(f"ALTER TABLE {table} ADD COLUMN status_ceisa TEXT NOT NULL DEFAULT 'waiting'")
-                        parcel_table = table.replace("awb_", "parcel_identity_")
-                        raw.execute(f"""
-                            UPDATE {table} AS awb SET status_ceisa='queued'
-                            WHERE awb.status IN ('PAIRED', 'COMPLETE')
-                               OR EXISTS (SELECT 1 FROM {parcel_table} AS parcel
-                                          WHERE parcel.id=awb.parcel_id OR parcel.awb_id=awb.id)
-                        """)
+                        raw.execute(f"ALTER TABLE {table} ADD COLUMN status_ceisa TEXT NOT NULL DEFAULT 'queued'")
+                    raw.execute(f"UPDATE {table} SET status_ceisa='queued' WHERE status_ceisa='waiting'")
                     if "ceisa_response" not in cols:
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN ceisa_response TEXT")
                 for table in ("label_print_bgd", "label_print_cas"):
@@ -914,8 +908,7 @@ class SqliteStore(IdentityStore):
         if row is None:
             return None
         conn.execute(
-            """UPDATE awb SET status='PAIRED', parcel_id=?, paired_at=?,
-                      status_ceisa=CASE WHEN status_ceisa='waiting' THEN 'queued' ELSE status_ceisa END
+            """UPDATE awb SET status='PAIRED', parcel_id=?, paired_at=?
                WHERE id=?""",
             (parcel_id, self._now(), row["id"]),
         )
@@ -1168,7 +1161,8 @@ class SqliteStore(IdentityStore):
                 conn.execute("BEGIN IMMEDIATE")
                 now = self._now()
                 cursor = conn.execute(
-                    "INSERT INTO awb (id, awb_number, batch_id, hawb_number, part, total, created_at, timecreated) VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT INTO awb (id, awb_number, batch_id, hawb_number, part, total, created_at, "
+                    "timecreated, status_ceisa) VALUES (?,?,?,?,?,?,?,?,'queued')",
                     (self._next_awb_id(), awb_number, batch_id, hawb_number, part, total, now, now if qr_scanned else None),
                 )
                 conn.commit()

@@ -83,7 +83,7 @@ class AwbRecord:
     total: int | None = None
     label_photo_ref: str | None = None
     timecreated: datetime | str | None = None
-    status_ceisa: str = "waiting"
+    status_ceisa: str = "queued"
     ceisa_response: str | None = None
 
 

@@ -60,7 +60,7 @@ async def test_last_idx_resume(dedup, store):
 async def test_awb_fifo_order(dedup, store):
     for n in ("A1", "A2", "A3"):
         awb = await store.insert_awb(n)
-        assert awb.status_ceisa == "waiting"
+        assert awb.status_ceisa == "queued"
         assert awb.ceisa_response is None
     got = []
     for i in range(3):

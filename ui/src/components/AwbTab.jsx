@@ -303,7 +303,7 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
             <td><StatusBadge status={group.status} /></td>
             <td>{captureRange(group.items)}</td>
             <td><span className="inline-flex gap-1">
-              {[...new Set(group.items.map((item) => (item.status_ceisa ?? "waiting").toUpperCase()))].map((status) =>
+              {[...new Set(group.items.map((item) => (item.status_ceisa ?? "queued").toUpperCase()))].map((status) =>
                 <StatusBadge key={status} status={status} />)}
             </span></td>
             <td>{[...new Set(group.items.map((item) => item.ceisa_response).filter(Boolean))].join(" · ") || "—"}</td>
@@ -323,7 +323,7 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
                 <td>{warehouse === "bgd" ? "IDCGK" : manifests[a.id] ? manifests[a.id].data?.destination || "—" : "…"}</td>
                 <td><StatusBadge status={a.status}>{a.status === "PAIRED" ? "COMPLETE" : a.status}</StatusBadge></td>
                 <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
-                <td><StatusBadge status={(a.status_ceisa ?? "waiting").toUpperCase()} /></td>
+                <td><StatusBadge status={(a.status_ceisa ?? "queued").toUpperCase()} /></td>
                 <td>{a.ceisa_response || "—"}</td>
                 {!readOnly && <td>
                   <button

@@ -578,8 +578,7 @@ class PgVectorStore(IdentityStore):
     ) -> AwbRecord | None:
         row = await conn.fetchrow(
             """
-            UPDATE cv.awb SET status='PAIRED', parcel_id=$1, paired_at=now(),
-                status_ceisa=CASE WHEN status_ceisa='waiting' THEN 'queued' ELSE status_ceisa END
+            UPDATE cv.awb SET status='PAIRED', parcel_id=$1, paired_at=now()
             WHERE id = (
                 SELECT id FROM cv.awb
                 WHERE status='WAITING' AND (batch_id IS NULL OR batch_id=$2)
@@ -851,6 +850,6 @@ def _map_awb(row) -> AwbRecord:
         total=row["total"],
         label_photo_ref=row.get("label_photo_ref"),
         timecreated=row.get("timecreated"),
-        status_ceisa=row.get("status_ceisa", "waiting"),
+        status_ceisa=row.get("status_ceisa", "queued"),
         ceisa_response=row.get("ceisa_response"),
     )
