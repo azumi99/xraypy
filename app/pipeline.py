@@ -760,6 +760,8 @@ class Pipeline:
         for det in sorted(parcels, key=lambda parcel: (parcel.bbox[0], parcel.parcel_id)):
             seen.add(det.parcel_id)
             if not getattr(det, "observed", True):
+                if det.parcel_id in self._track_states:
+                    self._track_states[det.parcel_id].pop("full_bounds", None)
                 continue
             st = self._track_states.setdefault(
                 det.parcel_id, {"hits": 0, "captured": False, "capturing": False, "misses": 0}
@@ -779,7 +781,14 @@ class Pipeline:
                 det, st, top.shape, silhouettes, startup_frame=startup_frame,
                 entry_hint=entry_hint if leftmost else None,
             )
-            capturing = ready and leftmost
+            previous = st.pop("full_bounds", None)
+            capturing = False
+            if ready and leftmost:
+                st["full_bounds"] = bounds
+                tolerance = max(1, round(W * 2 / 640))
+                capturing = previous is not None and all(
+                    abs(old - new) <= tolerance for old, new in zip(previous, bounds)
+                )
             leftmost = False
             if capturing:
                 left, upper, right, lower = bounds
@@ -789,12 +798,14 @@ class Pipeline:
                 slot = {"batch_id": batch_id, "seq": det.parcel_id, "decision": None, "side": None, "time": captured_at, "captured_at": datetime.now().astimezone()}
                 slot["side_ready"] = asyncio.get_running_loop().create_future()
                 slot["belt_span"] = (left / W, right / W)
+                slot["aspect"] = (right - left) / max(1, lower - upper)
                 self._queue_track_capture(self._pending_top, slot)
                 capture_det = ParcelDetection(det.parcel_id, (left, upper + top_y0, right, lower + top_y0), det.conf)
                 asyncio.create_task(self._capture_with_effect(capture_det, full_top.copy(), slot, batch_id, st))
             self.overlays[det.parcel_id].capturing = st["capturing"]
         for tid in list(self._track_states):
             if tid not in seen:
+                self._track_states[tid].pop("full_bounds", None)
                 self._track_states[tid]["misses"] += 1
                 if self._track_states[tid]["misses"] > 15:
                     del self._track_states[tid]
@@ -936,6 +947,16 @@ class Pipeline:
                 for a, b in rivals:
                     selected[a].pop(b, None)
 
+    @staticmethod
+    def _top_fragment(top: dict, side: dict) -> bool:
+        if top.get("aspect", 1) >= 0.25 or "belt_span" not in top or "belt_span" not in side:
+            return False
+        top_start, top_end = top["belt_span"]
+        side_start, side_end = side["belt_span"]
+        # A real narrow parcel will also occupy a short length along the
+        # conveyor in the side view. Reject grossly inconsistent slivers.
+        return (top_end - top_start) * 4 < side_end - side_start
+
     def _queue_track_capture(self, queue: deque, capture: dict) -> None:
         # ponytail: bounded global per-pipeline queues; increase capacity if measured throughput requires it.
         if len(queue) >= 256:
@@ -994,6 +1015,11 @@ class Pipeline:
                 sample = selected[i][j]
                 if len(side_edges[j]) == 1 and sample["time"] + window < watermark:
                     if self._matches_paired_side_image(sample):
+                        continue
+                    if self._top_fragment(top, sample):
+                        remove_top.add(i)
+                        remove_side.add(j)
+                        logger.warning("capture top fragment rejected batch=%s seq=%s", top["batch_id"], top["seq"])
                         continue
                     if "side_signature" in sample:
                         self._paired_side_images.append({
