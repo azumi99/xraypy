@@ -209,7 +209,7 @@ class Pipeline:
         self._side_track_states: dict[int, dict] = {}
         self._pending_top = deque()
         self._pending_side = deque()
-        self._track_capture_lock = asyncio.Lock()
+        self._last_awb_decision: asyncio.Future | None = None
         self._paired_side_images = deque(maxlen=16)
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -953,12 +953,23 @@ class Pipeline:
             logger.exception("failed storing side capture for parcel %s", slot["seq"])
 
     async def _capture_with_effect(self, det, frame, side, batch_id, state) -> None:
+        previous = completed = None
+        if side is not None:
+            # Reserve the AWB decision order before starting parallel image work.
+            previous = self._last_awb_decision
+            completed = asyncio.get_running_loop().create_future()
+            self._last_awb_decision = completed
+            side["awb_turn"] = (previous, completed)
         try:
-            # A later capture must not take the queue head while an earlier one is still processing.
-            async with self._track_capture_lock:
-                await self._handle_track_parcel(det, frame, side, batch_id)
+            await self._handle_track_parcel(det, frame, side, batch_id)
         finally:
             state["capturing"] = False
+            if completed is not None and not completed.done():
+                # Failed or cancelled preparation must not let a later job overtake its predecessor.
+                if previous is None or previous.done():
+                    completed.set_result(None)
+                else:
+                    previous.add_done_callback(lambda _: completed.set_result(None))
 
     async def _handle_track_parcel(self, det, frame, side, batch_id) -> None:
         """Crop original pixels around the parcel, then run dedup and AWB pairing."""
@@ -996,6 +1007,9 @@ class Pipeline:
             except Exception:  # noqa: BLE001
                 logger.exception("failed saving required side capture for parcel %s", det.parcel_id)
                 return
+        turn = side.get("awb_turn") if side is not None else None
+        if turn is not None and turn[0] is not None:
+            await asyncio.shield(turn[0])
         try:
             decision = await self._dedup.process_parcel(
                 batch_id=batch_id,
@@ -1007,6 +1021,9 @@ class Pipeline:
         except Exception:  # noqa: BLE001
             logger.exception("dedup decision crashed for parcel %s", det.parcel_id)
             return
+        finally:
+            if turn is not None:
+                turn[1].set_result(None)
         if not self._owns_capture(decision, batch_id, det.parcel_id, crop_rel):
             return
         awb = await self._capture_awb(decision)

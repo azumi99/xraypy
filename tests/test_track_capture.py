@@ -156,6 +156,7 @@ def test_independent_side_pairing_and_color_crops(tmp_path, monkeypatch):
         pipeline = Pipeline(Settings(crop_dir=tmp_path, track_roi={"top_start": 0, "top_end": 1, "side_start": 0, "side_end": 1}), dedup, MagicMock(), MagicMock())
         pipeline.session.batch_id = "batch"
         pipeline._apply_decision = AsyncMock()
+        pipeline._bus.publish = AsyncMock()
         top = np.zeros((100, 400, 3), dtype=np.uint8)
         side = np.full((100, 400, 3), (12, 34, 56), dtype=np.uint8)
 
@@ -199,7 +200,10 @@ def test_independent_side_pairing_and_color_crops(tmp_path, monkeypatch):
         }
         image = cv2.imread(str(tmp_path / "batch/seq_1_side.png"), cv2.IMREAD_UNCHANGED)
         assert np.all(image[:91, :105] == (12, 34, 56, 255))
-        assert np.all(dedup.worker.embed.await_args_list[0].args[0] == (12, 34, 56, 255))
+        side_embeddings = [call.args[0] for call in dedup.worker.embed.await_args_list]
+        assert len(side_embeddings) == 2
+        for color in ((12, 34, 56, 255), (56, 34, 12, 255)):
+            assert any(np.all(image == color) for image in side_embeddings)
         assert len(calls) == 2
         rendered = "".join(labels)
         for i in (1, 2):
@@ -927,3 +931,67 @@ async def test_leftmost_eligible_parcel_has_capture_priority():
     assert [slot["seq"] for slot in pipeline._pending_top] == [1]
     await pipeline._process_track_frame({"top": frame})
     assert [slot["seq"] for slot in pipeline._pending_top] == [1, 2]
+
+
+async def test_next_capture_prepares_and_pairs_without_waiting_for_previous_photo_sync(tmp_path):
+    settings = Settings(_env_file=None, crop_dir=tmp_path)
+    dedup = MagicMock()
+    pipeline = Pipeline(settings, dedup, MagicMock(), MagicMock())
+    pipeline.session.batch_id = "batch"
+    pipeline._apply_decision = AsyncMock()
+    pipeline._store_paired_side = MagicMock()
+    second_top_saved = asyncio.Event()
+    first_sync_started = asyncio.Event()
+    release_first_sync = asyncio.Event()
+    second_processed = asyncio.Event()
+    order = []
+
+    async def prepare(_batch, seq, path, image):
+        owned = await asyncio.to_thread(pipeline_module._save_original, path, image)
+        if seq == 2:
+            second_top_saved.set()
+        return owned
+
+    async def process(**kwargs):
+        seq = kwargs["track_id"]
+        order.append(seq)
+        if seq == 2:
+            second_processed.set()
+        return SimpleNamespace(record=SimpleNamespace(
+            batch_id="batch", track_id=seq, crop_ref=kwargs["crop_ref"], awb_id=None,
+        ))
+
+    async def sync(ref):
+        if ref.endswith("seq_1_top.png"):
+            first_sync_started.set()
+            await release_first_sync.wait()
+
+    pipeline._prepare_top_capture = prepare
+    pipeline._enqueue_final_photo = sync
+    dedup.process_parcel = process
+    frame = np.zeros((100, 200, 3), np.uint8)
+
+    def start(seq):
+        ready = asyncio.get_running_loop().create_future()
+        slot = {"side_ready": ready, "side": frame.copy()}
+        det = SimpleNamespace(parcel_id=seq, bbox=(40, 10, 120, 80))
+        task = asyncio.create_task(pipeline._capture_with_effect(det, frame, slot, "batch", {"capturing": True}))
+        return ready, task
+
+    first_ready, first = start(1)
+    second_ready, second = start(2)
+    second_ready.set_result(True)
+    try:
+        await asyncio.wait_for(second_top_saved.wait(), timeout=3)
+        assert order == []
+        first_ready.set_result(True)
+        await asyncio.wait_for(first_sync_started.wait(), timeout=3)
+        await asyncio.wait_for(second_processed.wait(), timeout=3)
+        assert order == [1, 2]
+        assert not first.done()
+    finally:
+        release_first_sync.set()
+        for ready in (first_ready, second_ready):
+            if not ready.done():
+                ready.set_result(False)
+        await asyncio.wait_for(asyncio.gather(first, second), timeout=3)
