@@ -156,6 +156,33 @@ async def fetch_cas_bc11(mawbs):
         return {}
 
 
+def _search_cas_bc11(number):
+    conn = _connect("cas")
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """SELECT DISTINCT d.no_bl_awb AS mawb
+                   FROM tpsonline_cas.mohon_plp AS h
+                   JOIN tpsonline_cas.mohon_plp_det AS d ON d.id_mohon = h.id_mohon
+                   WHERE TRIM(h.no_bc11) = %s AND d.no_bl_awb <> ''
+                     AND NOT EXISTS (
+                         SELECT 1
+                         FROM tpsonline_cas.mohon_plp_det AS newer
+                         JOIN tpsonline_cas.mohon_plp AS header ON header.id_mohon = newer.id_mohon
+                         WHERE newer.no_bl_awb = d.no_bl_awb AND header.id_mohon > h.id_mohon
+                           AND TRIM(header.no_bc11) <> ''
+                     )""",
+                (number,),
+            )
+            return sorted({row["mawb"].strip().upper() for row in cursor.fetchall()})
+    finally:
+        conn.close()
+
+
+async def search_cas_bc11(number):
+    return await asyncio.to_thread(_search_cas_bc11, number)
+
+
 def _mawb_lookup(warehouse, hawb):
     """Distinct MAWB milik satu HAWB menurut manifest (read-only)."""
     conn = _connect(warehouse)

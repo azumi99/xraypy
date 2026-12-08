@@ -24,7 +24,7 @@ from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from ..live import live_resources
 from ..security import identity, require_operator
 from ..warehouse import current_warehouse
-from .manifest import fetch_cas_bc11, fetch_manifest, mawb_candidates, search_flights
+from .manifest import fetch_cas_bc11, fetch_manifest, mawb_candidates, search_cas_bc11, search_flights
 from .service import AwbPairedError
 
 logger = logging.getLogger(__name__)
@@ -281,14 +281,28 @@ async def list_table(
     hawb: Annotated[str, Query(max_length=128)] = "",
     clearance: Annotated[str, Query(max_length=128)] = "",
     flight: Annotated[str, Query(max_length=128)] = "",
+    bc11: Annotated[str, Query(max_length=128)] = "",
     start: AwareDatetime | None = None,
     end: AwareDatetime | None = None,
     _: None = Depends(require_operator),
 ) -> dict[str, Any]:
+    warehouse = current_warehouse()
+    bc11 = bc11.strip()
+    bc11_mawbs = None
+    if bc11:
+        if warehouse != "cas":
+            raise HTTPException(422, "Filter BC11 tersedia untuk gudang CAS.")
+        try:
+            bc11_mawbs = await search_cas_bc11(bc11)
+        except Exception as exc:
+            logger.warning("CAS BC11 filter unavailable: %s", type(exc).__name__)
+            raise HTTPException(503, "Manifest CAS tidak tersedia untuk filter BC11.") from exc
+        if not bc11_mawbs:
+            return {"items": [], "record_count": 0, "row_count": 0}
     flight_pairs = None
     if flight.strip():
         try:
-            flight_pairs = await search_flights(current_warehouse(), flight.strip())
+            flight_pairs = await search_flights(warehouse, flight.strip())
         except Exception:
             logger.exception("flight lookup failed")
             raise HTTPException(503, "Manifest tidak tersedia untuk filter Flight.") from None
@@ -296,9 +310,13 @@ async def list_table(
             return {"items": [], "record_count": 0, "row_count": 0}
     items, records, rows = await request.app.state.store.awb_table_page(
         grouped=grouped, page=page, limit=limit, mawb=mawb.strip(), hawb=hawb.strip(),
-        clearance=clearance.strip(), start=start, end=end, flight_pairs=flight_pairs,
+        clearance=clearance.strip(), start=start, end=end, flight_pairs=flight_pairs, bc11_mawbs=bc11_mawbs,
     )
-    if current_warehouse() == "cas" and items:
+    if bc11_mawbs is not None:
+        table = await _dump_table(request, items)
+        for item in table["items"]:
+            item["bc11"] = bc11
+    elif warehouse == "cas" and items:
         table, numbers = await asyncio.gather(
             _dump_table(request, items), fetch_cas_bc11(item.awb_number for item in items),
         )

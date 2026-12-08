@@ -14,7 +14,7 @@ def contains(value):
     return "%" + value.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
 
 
-def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearance, start, end, flight_pairs):
+def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearance, start, end, flight_pairs, bc11_mawbs=None):
     schema = "cv." if postgres else ""
     awb = f"{schema}awb"
     parcel = f"{schema}parcel_identity"
@@ -35,6 +35,13 @@ def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearan
             WHERE c.warehouse={bind(warehouse)} AND c.hawb=a.hawb_number
               AND LOWER(c.clearance_type) LIKE {bind(contains(clearance))} ESCAPE '!'
         )""")
+    if bc11_mawbs is not None:
+        if postgres:
+            conditions.append(f"UPPER(TRIM(a.awb_number)) = ANY({bind(bc11_mawbs)}::text[])")
+        else:
+            conditions.append(
+                f"UPPER(TRIM(a.awb_number)) IN (SELECT value FROM json_each({bind(json.dumps(bc11_mawbs))}))"
+            )
     flight_cte = ""
     if flight_pairs is not None:
         if postgres:

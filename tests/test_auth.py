@@ -713,6 +713,16 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         assert (grouped["record_count"], grouped["row_count"]) == (3, 2)
         assert [row["id"] for row in grouped["items"]] == [latest.id, awbs[0]["id"]]
         assert [row["bc11"] for row in grouped["items"]] == ["000123", "000123"]
+        monkeypatch.setattr(manifest, "_search_cas_bc11", lambda number: {
+            "000123": ["DIFFERENT-MAWB"],
+        }.get(number, []))
+        bc11_page = client.get(table, params={"bc11": " 000123 ", "limit": 1, "page": 2}).json()
+        assert (bc11_page["record_count"], bc11_page["row_count"]) == (2, 2)
+        assert [(row["id"], row["bc11"]) for row in bc11_page["items"]] == [(awbs[0]["id"], "000123")]
+        bc11_group = client.get(table, params={"bc11": "000123", "grouped": True, "clearance": "a"}).json()
+        assert (bc11_group["record_count"], bc11_group["row_count"]) == (2, 1)
+        assert client.get(table, params={"bc11": "000123", "hawb": "H2"}).json()["items"] == []
+        assert client.get(table, params={"bc11": "123"}).json()["row_count"] == 0
         filtered = client.get(table, params={"mawb": "different", "hawb": "1", "clearance": "a"}).json()
         assert filtered["record_count"] == 2
         assert client.get(table, params={"start": "2026-01-01T00:00:00Z", "grouped": True}).json()["items"] == []
@@ -721,6 +731,7 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         login("bgd")
         assert client.get(recent).json()["items"] == []
         assert client.get(table).json()["record_count"] == 0
+        assert client.get(table, params={"bc11": "000123"}).status_code == 422
         login("cas")
         key = {"mawb": "M1", "hawb": "H1"}
         assert client.post(f"{path}/delete", json=key).json() == {"deleted": 1}
