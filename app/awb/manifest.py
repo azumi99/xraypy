@@ -85,6 +85,8 @@ def _lookup(warehouse, mawb, hawb):
                     " ORDER BY noid DESC LIMIT 1"
                 )
             columns = ", ".join(f"`{column}`" for column in fields)
+            if warehouse == "cas":
+                columns += ", `ID_DETIL`"
             try:
                 cursor.execute(f"SELECT {columns}, `created_at` {source}", (mawb, hawb))
             except Exception as exc:
@@ -95,7 +97,16 @@ def _lookup(warehouse, mawb, hawb):
             row = cursor.fetchone()
             if not row:
                 return None
-            return {**{name: row[column] for column, name in fields.items()}, "created_at": row.get("created_at")}
+            result = {**{name: row[column] for column, name in fields.items()}, "created_at": row.get("created_at")}
+            if warehouse == "cas" and row.get("ID_DETIL"):
+                cursor.execute(
+                    "SELECT `URAIAN_BARANG` FROM `tpsonline_cas`.`nvocc_barang` "
+                    "WHERE `ID_DETIL` = %s ORDER BY `id`",
+                    (row["ID_DETIL"],),
+                )
+                descriptions = ((item["URAIAN_BARANG"] or "").strip() for item in cursor.fetchall())
+                result["description_goods"] = "\n".join(dict.fromkeys(text for text in descriptions if text)) or None
+            return result
     finally:
         conn.close()
 

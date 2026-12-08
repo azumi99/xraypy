@@ -43,13 +43,25 @@ def test_lookup_parameterized_and_warehouse(monkeypatch, warehouse):
 def test_cas_manifest_returns_verified_fields(monkeypatch):
     cursor = MagicMock()
     cursor.fetchone.return_value = {key: None for key in manifest.CAS_FIELDS}
-    cursor.fetchone.return_value.update(NO_MASTER_BL_AWB="M1", NO_HOST_BL_AWB="H1", JUMLAH_KEMASAN="5", PELABUHAN_ASAL="CGK")
+    cursor.fetchone.return_value.update(
+        NO_MASTER_BL_AWB="M1", NO_HOST_BL_AWB="H1", JUMLAH_KEMASAN="5",
+        PELABUHAN_ASAL="CGK", ID_DETIL="DETAIL-7",
+    )
+    cursor.fetchall.return_value = [
+        {"URAIAN_BARANG": " Kabel "}, {"URAIAN_BARANG": "Adaptor"},
+        {"URAIAN_BARANG": "Kabel"}, {"URAIAN_BARANG": None},
+    ]
     connection = MagicMock()
     connection.cursor.return_value.__enter__.return_value = cursor
     monkeypatch.setattr(manifest, "_connect", lambda _: connection)
     row = manifest._lookup("cas", "M1", "H1")
     assert (row["mawb"], row["hawb"], row["quantity"], row["origin"]) == ("M1", "H1", "5", "CGK")
-    assert cursor.execute.call_args.args[1] == ("M1", "H1")
+    assert row["description_goods"] == "Kabel\nAdaptor"
+    assert "ID_DETIL" not in row
+    manifest_query, goods_query = cursor.execute.call_args_list
+    assert manifest_query.args[1] == ("M1", "H1")
+    assert "`tpsonline_cas`.`nvocc_barang`" in goods_query.args[0]
+    assert goods_query.args[1] == ("DETAIL-7",)
 
 
 @pytest.mark.parametrize("warehouse", ["cas", "bgd"])

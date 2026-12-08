@@ -67,7 +67,7 @@ const CAS_MANIFEST_FIELDS = [
   ]],
   ["Kargo", [
     ["Jumlah kemasan", "quantity"], ["Jenis kemasan", "package_type"],
-    ["Berat bruto", "weight"], ["Volume", "volume"],
+    ["Berat bruto", "weight"], ["Volume", "volume"], ["Deskripsi barang", "description_goods"],
   ]],
   ["Pengirim & Penerima", [
     ["Pengirim", "shipper_name"], ["Alamat pengirim", "shipper_address"], ["Negara pengirim", "shipper_country"],
@@ -87,6 +87,7 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
   const manifestData = manifest?.status === "found" ? manifest.data : null;
   const manifestFields = warehouse === "cas"
     ? CAS_MANIFEST_FIELDS.map(([title, fields]) => [title, fields.filter(([, key]) => {
+      if (key === "description_goods") return true;
       const value = manifestData?.[key];
       return value != null && !["", "-", "—"].includes(String(value).trim());
     })]).filter(([, fields]) => fields.length)
@@ -284,7 +285,10 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                 <h4>{title}</h4>
                 <dl>
                   {fields.map(([label, key]) => <div key={key}>
-                    <dt>{label}</dt><dd>{manifestData[key] ?? "—"}</dd>
+                    <dt>{label}</dt>
+                    <dd className={key === "description_goods" ? "whitespace-pre-line" : undefined}>
+                      {manifestData[key] ?? (key === "description_goods" ? "Belum tersedia" : "—")}
+                    </dd>
                   </div>)}
                 </dl>
               </div>
