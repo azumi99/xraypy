@@ -760,8 +760,6 @@ class Pipeline:
         for det in sorted(parcels, key=lambda parcel: (parcel.bbox[0], parcel.parcel_id)):
             seen.add(det.parcel_id)
             if not getattr(det, "observed", True):
-                if det.parcel_id in self._track_states:
-                    self._track_states[det.parcel_id].pop("full_bounds", None)
                 continue
             st = self._track_states.setdefault(
                 det.parcel_id, {"hits": 0, "captured": False, "capturing": False, "misses": 0}
@@ -781,14 +779,7 @@ class Pipeline:
                 det, st, top.shape, silhouettes, startup_frame=startup_frame,
                 entry_hint=entry_hint if leftmost else None,
             )
-            previous = st.pop("full_bounds", None)
-            capturing = False
-            if ready and leftmost:
-                st["full_bounds"] = bounds
-                tolerance = max(1, round(W * 2 / 640))
-                capturing = previous is not None and all(
-                    abs(old - new) <= tolerance for old, new in zip(previous, bounds)
-                )
+            capturing = ready and leftmost
             leftmost = False
             if capturing:
                 left, upper, right, lower = bounds
@@ -805,7 +796,6 @@ class Pipeline:
             self.overlays[det.parcel_id].capturing = st["capturing"]
         for tid in list(self._track_states):
             if tid not in seen:
-                self._track_states[tid].pop("full_bounds", None)
                 self._track_states[tid]["misses"] += 1
                 if self._track_states[tid]["misses"] > 15:
                     del self._track_states[tid]
