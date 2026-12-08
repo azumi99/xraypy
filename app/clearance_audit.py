@@ -103,6 +103,29 @@ def classify_rows(rows, duplicates, existing, pjt_code, error=None):
     return writes, audit
 
 
+def cn1_aju_numbers(rows, writes, existing):
+    """Find the effective CN1 numbers after applying the upload's updates."""
+    changes = {(mawb, hawb): fields for mawb, hawb, *fields in writes}
+    numbers = {}
+    for number, mawb, hawb, *_ in rows:
+        key = (mawb, hawb)
+        kind, _, aju, _ = changes[key] if key in changes else existing[key]
+        if kind.strip().upper() != "CN1" or not aju or not aju.strip():
+            continue
+        aju = aju.strip()
+        if aju in numbers:
+            raise ValueError(f"Nomor AJU {aju} duplikat untuk CN1 di baris {numbers[aju]} dan {number}.")
+        numbers[aju] = number
+    return numbers
+
+
+def check_existing_cn1_aju(rows, numbers, matches):
+    keys = {(mawb, hawb) for _, mawb, hawb, *_ in rows}
+    for mawb, hawb, aju in matches:
+        if (mawb, hawb) not in keys:
+            raise ValueError(f"Baris {numbers[aju]}: Nomor AJU {aju} sudah dipakai oleh data CN1 lain di gudang ini.")
+
+
 LABEL_FIELDS = ("pcs_mawb", "pcs_hawb", "airlines_name", "flight_no", "route")
 
 

@@ -496,7 +496,59 @@ def test_login_ip_limit_blocks_multiple_accounts(client):
     assert int(blocked.headers["Retry-After"]) > 0
 
 
-def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_path):
+def test_clearance_import_rejects_duplicate_cn1_aju(client, tmp_path):
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    store = SqliteStore(client.app.state.settings, tmp_path / "cn1.sqlite")
+    asyncio.run(store.initialize())
+    client.app.state.store = store
+    path = "/api/clearance-types"
+
+    def login(warehouse):
+        assert client.post("/api/auth/login", json={
+            "email": f"{warehouse}@paratekno.com", "password": "admin123",
+        }).status_code == 200
+
+    def upload(*rows):
+        workbook = Workbook()
+        workbook.active.append(("MAWB", "HAWB", "Clearance Type", "Nomor AJU"))
+        for row in rows:
+            workbook.active.append(row)
+        with BytesIO() as output:
+            workbook.save(output)
+            return client.post(f"{path}/import", files={"file": ("aju.xlsx", output.getvalue())})
+
+    try:
+        login("cas")
+        rejected = upload(("M1", "H1", "CN1", "000123"), ("M2", "H2", " cn1 ", "000123"))
+        assert rejected.status_code == 409
+        assert "baris 2 dan 3" in rejected.json()["detail"]
+        assert client.get(path).json() == []
+
+        assert upload(("M1", "H1", "CN1", "000123"), ("M2", "H2", "CN2", "000123")).status_code == 200
+        assert upload(("M1", "H1", "CN1", "000123")).json()["unchanged"] == 1
+        rejected = upload(("M2", "H2", "CN1", None), ("M3", "H3", "CN2", "000567"))
+        assert rejected.status_code == 409
+        assert "000123 sudah dipakai" in rejected.json()["detail"]
+        import_id = rejected.headers["X-Import-ID"]
+        history = client.get(f"{path}/import-history", params={"status": "rejected"}).json()["items"]
+        assert next(item for item in history if item["id"] == import_id)["status"] == "rejected"
+        assert [(row["hawb"], row["clearance_type"]) for row in client.get(path).json()] == [
+            ("H1", "CN1"), ("H2", "CN2"),
+        ]
+
+        # Moving a number to another record is valid once its previous owner changes type.
+        assert upload(("M2", "H2", "CN1", None), ("M1", "H1", "CN2", None)).json()["updated"] == 2
+        login("bgd")
+        assert upload(("M4", "H4", "CN1", "000123")).status_code == 200
+    finally:
+        asyncio.run(store.close())
+
+
+def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_path, monkeypatch):
+    from app.awb import manifest
     from app.awb.service import AwbService
     from app.warehouse import warehouse_context
     from datetime import datetime
@@ -644,15 +696,23 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         grouped_preview = client.get(f"{recent}&grouped=true").json()["items"]
         assert [row["id"] for row in grouped_preview] == [latest.id, awbs[0]["id"]]
         assert all(row["clearance_types"] == ["A"] for row in grouped_preview)
+        def lookup_bc11(mawbs):
+            assert set(mawbs) <= {"DIFFERENT-MAWB", "OTHER-MAWB"}
+            return {"DIFFERENT-MAWB": "000123"} if "DIFFERENT-MAWB" in mawbs else {}
+
+        monkeypatch.setattr(manifest, "_lookup_cas_bc11", lookup_bc11)
         table = "/api/awb/table"
         page_one = client.get(table, params={"limit": 1}).json()
         page_two = client.get(table, params={"limit": 1, "page": 2}).json()
         assert page_one["record_count"] == page_one["row_count"] == 3
         assert page_one["items"][0]["id"] == latest.id
+        assert page_one["items"][0]["bc11"] == "000123"
         assert page_two["items"][0]["hawb_number"] == "H2"
+        assert page_two["items"][0]["bc11"] is None
         grouped = client.get(table, params={"limit": 1, "grouped": True}).json()
         assert (grouped["record_count"], grouped["row_count"]) == (3, 2)
         assert [row["id"] for row in grouped["items"]] == [latest.id, awbs[0]["id"]]
+        assert [row["bc11"] for row in grouped["items"]] == ["000123", "000123"]
         filtered = client.get(table, params={"mawb": "different", "hawb": "1", "clearance": "a"}).json()
         assert filtered["record_count"] == 2
         assert client.get(table, params={"start": "2026-01-01T00:00:00Z", "grouped": True}).json()["items"] == []

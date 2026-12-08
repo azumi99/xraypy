@@ -10,7 +10,8 @@ import asyncpg
 import numpy as np
 
 from ..clearance_audit import (
-    HEADER_COLUMNS, ROW_COLUMNS, audit_values, classify_label_rows, classify_rows, label_audit_key,
+    HEADER_COLUMNS, ROW_COLUMNS, audit_values, check_existing_cn1_aju, classify_label_rows,
+    classify_rows, cn1_aju_numbers, label_audit_key,
 )
 from ..config import Settings
 from ..warehouse import current_warehouse, warehouse_sql
@@ -170,6 +171,15 @@ class PgVectorStore(IdentityStore):
                 )
                 existing = {(row[0], row[1]): tuple(row)[2:] for row in records}
             writes, audit = classify_rows(rows, duplicates, existing, pjt_code, error)
+            numbers = cn1_aju_numbers(rows, writes, existing) if error is None else {}
+            if numbers:
+                matches = await conn.fetch(
+                    """SELECT mawb, hawb, TRIM(nomor_aju) FROM cv.clearance_type
+                       WHERE warehouse=$1 AND UPPER(TRIM(clearance_type))='CN1'
+                         AND TRIM(nomor_aju)=ANY($2::text[])""",
+                    warehouse, list(numbers),
+                )
+                check_existing_cn1_aju(rows, numbers, matches)
             if writes:
                 await conn.executemany(
                     """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)

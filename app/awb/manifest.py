@@ -1,9 +1,12 @@
 """Read-only manifest lookup; optional SSH tunnels are managed by the app lifespan."""
 
 import asyncio
+import logging
 import os
 
 from dotenv import dotenv_values
+
+logger = logging.getLogger(__name__)
 
 FIELDS = {
     "MasterAWB": "mawb", "HostAWB": "hawb", "airlinescode": "airlines_code",
@@ -119,6 +122,38 @@ async def fetch_manifest(warehouse, mawb, hawb):
     except Exception:
         return {"status": "unavailable", "data": None}
     return {"status": "found" if row is not None else "not_found", "data": row}
+
+
+def _lookup_cas_bc11(mawbs):
+    placeholders = ", ".join(["%s"] * len(mawbs))
+    conn = _connect("cas")
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                f"""SELECT d.no_bl_awb AS mawb, TRIM(h.no_bc11) AS bc11
+                    FROM tpsonline_cas.mohon_plp_det AS d
+                    JOIN tpsonline_cas.mohon_plp AS h ON h.id_mohon = d.id_mohon
+                    WHERE d.no_bl_awb IN ({placeholders}) AND TRIM(h.no_bc11) <> ''
+                    ORDER BY h.id_mohon DESC, d.id DESC""",
+                mawbs,
+            )
+            numbers = {}
+            for row in cursor.fetchall():
+                numbers.setdefault(row["mawb"].strip().upper(), row["bc11"])
+            return numbers
+    finally:
+        conn.close()
+
+
+async def fetch_cas_bc11(mawbs):
+    keys = sorted({mawb.strip().upper() for mawb in mawbs if mawb and mawb.strip()})
+    if not keys:
+        return {}
+    try:
+        return await asyncio.to_thread(_lookup_cas_bc11, keys)
+    except Exception as exc:
+        logger.warning("CAS BC11 lookup unavailable: %s", type(exc).__name__)
+        return {}
 
 
 def _mawb_lookup(warehouse, hawb):

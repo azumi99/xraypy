@@ -43,6 +43,7 @@ function captureFilterBound(value, end = false) {
 }
 
 export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, warehouse, readOnly = false }) {
+  const showBc11 = warehouse === "cas";
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const grouped = useAwbDisplayStore((s) => s.grouped);
@@ -285,8 +286,8 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
         recordLabel="AWB" recordCount={result?.data.record_count ?? 0}
         groupCount={grouped ? result?.data.row_count ?? 0 : undefined}>
         <thead>
-          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th></tr> :
-          <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>Nomor AJU</th><th>Pieces</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th>{!readOnly && <th>Aksi</th>}</tr>}
+          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>{showBc11 ? "BC11" : "Nomor AJU"}</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th></tr> :
+          <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>{showBc11 ? "BC11" : "Nomor AJU"}</th><th>Pieces</th><th>Clearance Type</th><th>Origin</th><th>Destination</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th>{!readOnly && <th>Aksi</th>}</tr>}
         </thead>
         <tbody>
           {grouped ? pageItems.map((group, i) => <tr key={group.items[0].id} className="cursor-pointer" onClick={() => onOpenDetail?.(group.items[0].id)}>
@@ -295,7 +296,7 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
             <td><button type="button" className="awb-number" onClick={(event) => { event.stopPropagation(); onOpenDetail?.(group.items[0].id); }}>
               {group.hawbGroups[0].hawb || "—"}
             </button></td>
-            <td>{group.hawbGroups[0].nomorAju.join(", ") || "—"}</td>
+            <td>{(showBc11 ? group.items[0].bc11 : group.hawbGroups[0].nomorAju.join(", ")) || "—"}</td>
             <td>{group.items[0].clearance_types?.join(", ") || "—"}</td>
             <td title={group.origin === null ? "Manifest tidak tersedia" : undefined}>{group.origin ?? "…"}</td>
             <td>{warehouse === "bgd" ? "IDCGK" : group.destination || "—"}</td>
@@ -316,7 +317,7 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
                 <td className="muted">{(page - 1) * pageSize + i + 1}</td>
                 <td><button className="awb-number" onClick={(e) => { e.stopPropagation(); onOpenDetail?.(a.id); }}>{a.awb_number}</button></td>
                 <td>{a.hawb_number ?? "—"}</td>
-                <td>{manifests[a.id]?.data?.nomor_aju || "—"}</td>
+                <td>{(showBc11 ? a.bc11 : manifests[a.id]?.data?.nomor_aju) || "—"}</td>
                 <td>{a.part != null ? `${a.part} / ${a.total ?? "—"}` : "—"}</td>
                 <td>{a.clearance_types?.join(", ") || "—"}</td>
                 <td title={manifests[a.id]?.status === "unavailable" ? "Manifest tidak tersedia" : undefined}>{manifests[a.id] ? (manifests[a.id].data?.origin ?? "—") : "…"}</td>

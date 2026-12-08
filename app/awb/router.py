@@ -24,7 +24,7 @@ from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from ..live import live_resources
 from ..security import identity, require_operator
 from ..warehouse import current_warehouse
-from .manifest import fetch_manifest, mawb_candidates, search_flights
+from .manifest import fetch_cas_bc11, fetch_manifest, mawb_candidates, search_flights
 from .service import AwbPairedError
 
 logger = logging.getLogger(__name__)
@@ -298,7 +298,15 @@ async def list_table(
         grouped=grouped, page=page, limit=limit, mawb=mawb.strip(), hawb=hawb.strip(),
         clearance=clearance.strip(), start=start, end=end, flight_pairs=flight_pairs,
     )
-    return {**await _dump_table(request, items), "record_count": records, "row_count": rows}
+    if current_warehouse() == "cas" and items:
+        table, numbers = await asyncio.gather(
+            _dump_table(request, items), fetch_cas_bc11(item.awb_number for item in items),
+        )
+        for item in table["items"]:
+            item["bc11"] = numbers.get((item["awb_number"] or "").strip().upper())
+    else:
+        table = await _dump_table(request, items)
+    return {**table, "record_count": records, "row_count": rows}
 
 
 @router.get("/table-suggestions")
