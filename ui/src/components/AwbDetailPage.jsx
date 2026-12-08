@@ -1,55 +1,31 @@
-import { StatusBadge } from "./Badge";
+import Badge, { StatusBadge } from "./Badge";
 import { useEffect, useState } from "react";
 import api, { del } from "../api";
 import { useAwbDisplayStore } from "../store/awbDisplay";
-import { photoPath, photoRefs, photoSyncLabel, photoSyncPaths } from "../photoSync";
+import { photoPath, photoRefs, photoSyncLabel, photoSyncPaths, photoSyncStatus } from "../photoSync";
 
 const photoUrl = (ref) => `/api/sync/photo?ref=${encodeURIComponent(ref)}`;
 
-function PhotoImage({ reference, alt, previewUrl }) {
-  const sources = [...new Set([photoUrl(reference), photoPath(reference), previewUrl].filter(Boolean))];
+const syncTones = { synced: "success", pending: "pending", failed: "danger", stored: "info", missing: "warning" };
+
+function PhotoSyncBadge({ enabled, items, reference }) {
+  const tone = enabled === true ? syncTones[photoSyncStatus(items, reference)] : undefined;
+  return <div className="awb-photo-status"><Badge tone={tone}>{photoSyncLabel(enabled, items, reference)}</Badge></div>;
+}
+
+function PhotoImage({ reference, alt }) {
+  const sources = [...new Set([photoUrl(reference), photoPath(reference)].filter(Boolean))];
   const [sourceIndex, setSourceIndex] = useState(0);
   const src = sources[sourceIndex];
 
   if (!src) return <div className="awb-scan-empty" role="status">Foto tidak dapat dimuat</div>;
   return (
-    <a className="awb-scan-image" href={previewUrl ?? src} target="_blank" rel="noopener noreferrer">
+    <a className="awb-scan-image" href={src} target="_blank" rel="noopener noreferrer">
       <img src={src} alt={alt} title="Lihat ukuran penuh"
-        data-framed={src === previewUrl ? "true" : undefined}
         onError={() => setSourceIndex(sourceIndex + 1)} />
     </a>
   );
 }
-
-function XrayFrame({ item, parcel, reference, view }) {
-  const side = view === "side";
-  const timestamp = parcel?.created_at ? new Date(parcel.created_at) : null;
-  const recordedAt = timestamp && !Number.isNaN(timestamp.getTime())
-    ? timestamp.toLocaleString("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short" })
-    : null;
-  const caption = `${side ? "Tampak Samping" : "Tampak Atas"}${recordedAt ? ` · Capture ${recordedAt} WIB` : ""}`;
-  const fields = [
-    ["MAWB", item.awb_number || "—"],
-    ["HAWB", item.hawb_number || "—"],
-    ["Part", `${item.part ?? "—"} / ${item.total ?? "—"}`],
-  ];
-  return (
-    <figure className="xray-frame">
-      <figcaption>
-        <div className="xray-frame-header">
-          <strong>Xray Cargo</strong>
-          <span>{caption}</span>
-        </div>
-        <dl className="xray-frame-meta">
-          {fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-        </dl>
-      </figcaption>
-      <PhotoImage key={reference} reference={reference} previewUrl={`/api/awb/${item.id}/xray-preview/${view}`}
-        alt={`X-ray ${side ? "tampak samping" : "tampak atas"} ${item.hawb_number ?? item.id}`} />
-    </figure>
-  );
-}
-
 
 /** Halaman detail AWB (route /awb/:id) — foto 2 POV + info parcel + audit. */
 const BGD_MANIFEST_FIELDS = [
@@ -229,16 +205,18 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
               <div className="awb-detail-grid awb-capture-grid">
                 <div className="awb-scans">
                   <div className="awb-scan">
+                    <h5 className="awb-scan-label">Tampak Atas</h5>
                     {parcel?.crop_ref ? (
-                      <XrayFrame item={item} parcel={parcel} reference={parcel.crop_ref} view="top" />
+                      <PhotoImage key={parcel.crop_ref} reference={parcel.crop_ref} alt={`X-ray tampak atas ${item.hawb_number ?? item.id}`} />
                     ) : <div className="awb-scan-empty">Belum ada foto tampak atas</div>}
-                    {parcel?.crop_ref && <div className="muted text-xs">{photoSyncLabel(syncEnabled, syncItems, parcel.crop_ref)}</div>}
+                    {parcel?.crop_ref && <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={parcel.crop_ref} />}
                   </div>
                   <div className="awb-scan">
+                    <h5 className="awb-scan-label">Tampak Samping</h5>
                     {parcel?.crop_ref_side ? (
-                      <XrayFrame item={item} parcel={parcel} reference={parcel.crop_ref_side} view="side" />
+                      <PhotoImage key={parcel.crop_ref_side} reference={parcel.crop_ref_side} alt={`X-ray tampak samping ${item.hawb_number ?? item.id}`} />
                     ) : <div className="awb-scan-empty">Belum ada foto tampak samping</div>}
-                    {parcel?.crop_ref_side && <div className="muted text-xs">{photoSyncLabel(syncEnabled, syncItems, parcel.crop_ref_side)}</div>}
+                    {parcel?.crop_ref_side && <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={parcel.crop_ref_side} />}
                   </div>
                 </div>
                 <section className="awb-capture-info" aria-label={`Informasi AWB #${item.id}`}>
@@ -263,7 +241,7 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                   {item.label_photo_ref && <details className="awb-capture-disclosure">
                     <summary>Foto label QR</summary>
                     <PhotoImage key={item.label_photo_ref} reference={item.label_photo_ref} alt={`Foto label hasil scan QR ${item.hawb_number ?? item.id}`} />
-                    <div className="muted text-xs">{photoSyncLabel(syncEnabled, syncItems, item.label_photo_ref)}</div>
+                    <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={item.label_photo_ref} />
                   </details>}
                 </section>
               </div>

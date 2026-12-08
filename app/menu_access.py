@@ -109,5 +109,5 @@ def granted_read_allowed(path, method, user):
             "/api/session/state", "/api/session/batches", "/api/sync/status", "/api/sync/photo",
             "/api/clearance-types", "/api/daily-report", "/api/daily-report/export",
         }
-        or bool(re.fullmatch(r"/api/awb/[0-9]+(?:/manifest|/xray-preview/(?:top|side))?", path))
+        or bool(re.fullmatch(r"/api/awb/[0-9]+(?:/manifest)?", path))
     )

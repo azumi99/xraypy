@@ -247,7 +247,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 "/api/session/state", "/api/session/batches",
                                 "/api/sync/status", "/api/sync/photo", "/api/labels", "/api/labels/template"}
                     or (path == "/api/awb/waiting" and "/live" in allowed_menus(user))
-                    or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest|/xray-preview/(?:top|side))?", path)
+                    or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest)?", path)
                 )
                 allowed_post = request.method == "POST" and path in (
                     "/api/awb/matrix/export", "/api/labels/import", "/api/labels/delete-many",
