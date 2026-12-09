@@ -8,13 +8,15 @@ GROUP_KEYS = (
     "COALESCE(TRIM(a.hawb_number), '')",
     "CASE WHEN TRIM(a.awb_number) <> '' AND TRIM(a.hawb_number) <> '' THEN 0 ELSE a.id END",
 )
+CEISA_STATUS = "UPPER(COALESCE(status_ceisa, 'queued'))"
 
 
 def contains(value):
     return "%" + value.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
 
 
-def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearance, start, end, flight_pairs, bc11_mawbs=None):
+def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearance, start, end,
+               flight_pairs, bc11_mawbs=None, status_ceisa=""):
     schema = "cv." if postgres else ""
     awb = f"{schema}awb"
     parcel = f"{schema}parcel_identity"
@@ -54,7 +56,9 @@ def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearan
         conditions.append("""(TRIM(a.awb_number), TRIM(a.hawb_number)) IN
             (SELECT mawb, hawb FROM flight_matches)""")
 
-    capture = None
+    piece_conditions = []
+    if status_ceisa:
+        piece_conditions.append(f"{CEISA_STATUS} = {bind(status_ceisa)}")
     if start is not None or end is not None:
         time_column = "p.created_at" if postgres else "julianday(p.created_at)"
         checks = ["p.id=a.parcel_id", "(NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)"]
@@ -62,9 +66,9 @@ def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearan
             if value is not None:
                 arg = bind(value if postgres else value.astimezone(UTC).isoformat())
                 checks.append(f"{time_column} {op} {arg if postgres else f'julianday({arg})'}")
-        capture = f"EXISTS (SELECT 1 FROM {parcel} p WHERE {' AND '.join(checks)})"
-        if not grouped:
-            conditions.append(capture)
+        piece_conditions.append(f"EXISTS (SELECT 1 FROM {parcel} p WHERE {' AND '.join(checks)})")
+    if not grouped:
+        conditions.extend(piece_conditions)
 
     predicate = " AND ".join(conditions) or "1=1"
     page_limit = bind(limit)
@@ -82,7 +86,10 @@ def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearan
 
     projection = ", ".join(f"{key} AS key{i}" for i, key in enumerate(GROUP_KEYS))
     key_join = " AND ".join(f"{key}=s.key{i}" for i, key in enumerate(GROUP_KEYS))
-    having = f"HAVING MAX(CASE WHEN {capture} THEN 1 ELSE 0 END)=1" if capture else ""
+    having = (
+        f"HAVING MAX(CASE WHEN {' AND '.join(piece_conditions)} THEN 1 ELSE 0 END)=1"
+        if piece_conditions else ""
+    )
     return f"""
         WITH {flight_cte} group_counts AS (
             SELECT {projection}, MAX(a.id) AS last_id, COUNT(*) AS records
@@ -106,6 +113,7 @@ def suggestion_query(field, *, postgres):
         "mawb": ("awb_number", "awb"),
         "hawb": ("hawb_number", "awb"),
         "clearance": ("clearance_type", "clearance_type"),
+        "status_ceisa": (CEISA_STATUS, "awb"),
     }[field]
     constraint = f"AND warehouse={params[1]}" if field == "clearance" else ""
     return f"""SELECT DISTINCT {column} AS value FROM {schema}{table}

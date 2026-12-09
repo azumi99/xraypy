@@ -472,7 +472,7 @@ class SqliteStore(IdentityStore):
                     chunk = hawbs[start:start + 500]
                     placeholders = ",".join("?" for _ in chunk)
                     rows.extend(conn.execute(
-                        f"""SELECT DISTINCT hawb, clearance_type FROM clearance_type
+                        f"""SELECT mawb, hawb, clearance_type, pjt_code FROM clearance_type
                             WHERE warehouse=? AND hawb IN ({placeholders})""",
                         (current_warehouse(), *chunk),
                     ).fetchall())

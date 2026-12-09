@@ -24,7 +24,7 @@ from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from ..live import live_resources
 from ..security import identity, require_operator
 from ..warehouse import current_warehouse
-from .manifest import fetch_cas_bc11, fetch_manifest, mawb_candidates, search_cas_bc11, search_flights
+from .manifest import fetch_cas_bc11, fetch_manifest, mawb_candidates, search_cas_bc11, search_flights, suggest_cas_bc11
 from .service import AwbPairedError
 
 logger = logging.getLogger(__name__)
@@ -282,6 +282,7 @@ async def list_table(
     clearance: Annotated[str, Query(max_length=128)] = "",
     flight: Annotated[str, Query(max_length=128)] = "",
     bc11: Annotated[str, Query(max_length=128)] = "",
+    status_ceisa: Annotated[str, Query(max_length=128)] = "",
     start: AwareDatetime | None = None,
     end: AwareDatetime | None = None,
     _: None = Depends(require_operator),
@@ -311,6 +312,7 @@ async def list_table(
     items, records, rows = await request.app.state.store.awb_table_page(
         grouped=grouped, page=page, limit=limit, mawb=mawb.strip(), hawb=hawb.strip(),
         clearance=clearance.strip(), start=start, end=end, flight_pairs=flight_pairs, bc11_mawbs=bc11_mawbs,
+        status_ceisa=status_ceisa.strip().upper(),
     )
     if bc11_mawbs is not None:
         table = await _dump_table(request, items)
@@ -330,10 +332,18 @@ async def list_table(
 @router.get("/table-suggestions")
 async def table_suggestions(
     request: Request,
-    field: Literal["mawb", "hawb", "clearance", "flight"],
+    field: Literal["mawb", "hawb", "clearance", "flight", "bc11", "status_ceisa"],
     q: Annotated[str, Query(max_length=128)] = "",
     _: None = Depends(require_operator),
 ) -> list[str]:
+    if field == "bc11":
+        if current_warehouse() != "cas":
+            return []
+        try:
+            return await suggest_cas_bc11(q.strip())
+        except Exception as exc:
+            logger.warning("CAS BC11 suggestions unavailable: %s", type(exc).__name__)
+            raise HTTPException(503, "Saran BC11 tidak tersedia.") from exc
     if field != "flight":
         return await request.app.state.store.awb_table_suggestions(field, q.strip())
     try:
@@ -458,12 +468,14 @@ async def _dump_table(request: Request, items) -> dict[str, Any]:
         _dump_list(request, items), request.app.state.store.clearance_types_by_hawb(hawbs),
     )
     by_hawb = {}
+    pjt_by_awb = {}
     for row in clearance_rows:
-        by_hawb.setdefault(row["hawb"], []).append(row["clearance_type"])
-    for types in by_hawb.values():
-        types.sort()
+        by_hawb.setdefault(row["hawb"], set()).add(row["clearance_type"])
+        pjt_by_awb[(row["mawb"], row["hawb"])] = (row["pjt_code"] or "").strip() or None
+    clearance_types = {hawb: sorted(types) for hawb, types in by_hawb.items()}
     for item in result["items"]:
-        item["clearance_types"] = by_hawb.get(item["hawb_number"], [])
+        item["clearance_types"] = clearance_types.get(item["hawb_number"], [])
+        item["pjt_code"] = pjt_by_awb.get((item["awb_number"], item["hawb_number"]))
     return result
 
 

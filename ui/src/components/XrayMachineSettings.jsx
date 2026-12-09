@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import SettingsSection from "./SettingsSection";
 
 const endpoint = "/api/settings/xray-machine";
 const fields = [
@@ -66,10 +67,7 @@ export default function XrayMachineSettings() {
   }
 
   return (
-    <section className="dashboard-panel settings-panel" aria-labelledby="xray-machine-title">
-      <header className="settings-panel-heading">
-        <h3 id="xray-machine-title">Data Mesin X-ray</h3>
-      </header>
+    <SettingsSection title="Data Mesin X-ray">
       <form onSubmit={save}>
         <fieldset className="settings-xray-data" disabled={loading || saving}>
           {fields.map(([key, type]) => {
@@ -106,6 +104,6 @@ export default function XrayMachineSettings() {
         </div>
         {error && <p role="alert" className="dashboard-error">{error}</p>}
       </form>
-    </section>
+    </SettingsSection>
   );
 }

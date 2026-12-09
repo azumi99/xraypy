@@ -678,6 +678,10 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
             "clearance_type": "A", "pjt_code": None,
         }]
         client.app.state.awb = AwbService(settings, store)
+        assert client.post(f"{path}/import", files=workbook([
+            ("DIFFERENT-MAWB", None, "H1", None, "A", "PJT-CAS"),
+            ("UNRELATED-MAWB", None, "H2", None, "B", "PJT-OTHER"),
+        ], full_header)).status_code == 200
         token = warehouse_context.set("cas")
         try:
             asyncio.run(store.insert_awb("DIFFERENT-MAWB", hawb_number="H1"))
@@ -685,6 +689,7 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
             warehouse_context.reset(token)
         awbs = client.get("/api/awb?include_clearance=true").json()["items"]
         assert awbs[0]["clearance_types"] == ["A"]
+        assert awbs[0]["pjt_code"] == "PJT-CAS"
         token = warehouse_context.set("cas")
         try:
             asyncio.run(store.insert_awb("OTHER-MAWB", hawb_number="H2"))
@@ -709,10 +714,12 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         assert page_one["items"][0]["bc11"] == "000123"
         assert page_two["items"][0]["hawb_number"] == "H2"
         assert page_two["items"][0]["bc11"] is None
+        assert page_two["items"][0]["pjt_code"] is None
         grouped = client.get(table, params={"limit": 1, "grouped": True}).json()
         assert (grouped["record_count"], grouped["row_count"]) == (3, 2)
         assert [row["id"] for row in grouped["items"]] == [latest.id, awbs[0]["id"]]
         assert [row["bc11"] for row in grouped["items"]] == ["000123", "000123"]
+        assert [row["pjt_code"] for row in grouped["items"]] == ["PJT-CAS", "PJT-CAS"]
         monkeypatch.setattr(manifest, "_search_cas_bc11", lambda number: {
             "000123": ["DIFFERENT-MAWB"],
         }.get(number, []))
@@ -723,6 +730,21 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         assert (bc11_group["record_count"], bc11_group["row_count"]) == (2, 1)
         assert client.get(table, params={"bc11": "000123", "hawb": "H2"}).json()["items"] == []
         assert client.get(table, params={"bc11": "123"}).json()["row_count"] == 0
+        monkeypatch.setattr(manifest, "_search_cas_bc11", lambda query, *, suggestions: (
+            ["000123"] if suggestions and query == "001" else []
+        ))
+        suggestions = "/api/awb/table-suggestions"
+        assert client.get(suggestions, params={"field": "bc11", "q": "001"}).json() == ["000123"]
+        with sqlite3.connect(tmp_path / "clearance.sqlite") as conn:
+            conn.execute("UPDATE awb_cas SET status_ceisa='success' WHERE id=?", (latest.id,))
+        assert client.get(suggestions, params={"field": "status_ceisa", "q": "succ"}).json() == ["SUCCESS"]
+        assert client.get(suggestions, params={"field": "status_ceisa"}).json() == ["QUEUED", "SUCCESS"]
+        ceisa_rows = client.get(table, params={"status_ceisa": " success "}).json()
+        assert ceisa_rows["row_count"] == 1
+        assert [row["id"] for row in ceisa_rows["items"]] == [latest.id]
+        ceisa_group = client.get(table, params={"status_ceisa": "success", "grouped": True}).json()
+        assert ceisa_group["row_count"] == 1
+        assert [row["id"] for row in ceisa_group["items"]] == [latest.id, awbs[0]["id"]]
         filtered = client.get(table, params={"mawb": "different", "hawb": "1", "clearance": "a"}).json()
         assert filtered["record_count"] == 2
         assert client.get(table, params={"start": "2026-01-01T00:00:00Z", "grouped": True}).json()["items"] == []
@@ -732,6 +754,8 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         assert client.get(recent).json()["items"] == []
         assert client.get(table).json()["record_count"] == 0
         assert client.get(table, params={"bc11": "000123"}).status_code == 422
+        assert client.get(suggestions, params={"field": "bc11", "q": "001"}).json() == []
+        assert client.get(suggestions, params={"field": "status_ceisa"}).json() == []
         login("cas")
         key = {"mawb": "M1", "hawb": "H1"}
         assert client.post(f"{path}/delete", json=key).json() == {"deleted": 1}

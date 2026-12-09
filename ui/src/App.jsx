@@ -366,7 +366,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
               connected={connected} waitingEventsAvailable={waitingEventsAvailable} />
           </div>}
           {activePath === "/awb" && !awbDetailId && (
-            <AwbTab key={user.access} warehouse={user.access} readOnly={readOnly || printOnly} onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />
+            <AwbTab key={user.access} warehouse={user.access} readOnly onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />
           )}
           {activePath === "/daily-report" && <Suspense fallback={<div className="panel muted">Memuat rekap…</div>}>
             <DailyReportTab key={user.access} />
@@ -381,6 +381,10 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
             <ExcelImportHistory key={activePath} global importId={importDetailId} labelImport={activePath === "/label-import-history"}
               onOpenDetail={(id) => navigate(id ? `${activePath}/detail/${id}` : activePath)} />}
           {activePath === "/settings" && <div className="settings-page">
+            {!printOnly && <header className="settings-heading">
+              <p>Warehouse <strong>{user.access.toUpperCase()}</strong></p>
+              <span className="settings-refresh">Diperbarui setiap 5 detik</span>
+            </header>}
             <AccountSettings email={user.email} onChanged={onAccountChanged} />
             {!printOnly && <SettingsTab warehouse={user.access} />}
           </div>}
@@ -389,7 +393,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
               key={user.access}
               id={awbDetailId}
               warehouse={user.access}
-              readOnly={readOnly || printOnly}
+              readOnly
               onBack={() => navigate("/awb")}
               onChanged={refreshSession}
             />

@@ -130,7 +130,7 @@ class PgVectorStore(IdentityStore):
 
     async def clearance_types_by_hawb(self, hawbs: list[str]):
         return await self._run(
-            """SELECT DISTINCT hawb, clearance_type FROM cv.clearance_type
+            """SELECT mawb, hawb, clearance_type, pjt_code FROM cv.clearance_type
                WHERE warehouse=$1 AND hawb=ANY($2::text[])""",
             current_warehouse(), hawbs,
         )

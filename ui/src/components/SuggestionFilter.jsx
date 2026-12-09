@@ -1,8 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 const suggestionLimit = 10;
+const noOptions = [];
 
 export default function SuggestionFilter({ label, value, options, onChange, onFocus }) {
+  const hasSuggestions = options != null;
+  const availableOptions = options ?? noOptions;
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const list = useRef(null);
@@ -10,7 +13,7 @@ export default function SuggestionFilter({ label, value, options, onChange, onFo
   const query = value.trim().toLowerCase();
   const matches = [];
   if (open) {
-    for (const option of options) {
+    for (const option of availableOptions) {
       if (String(option).toLowerCase().includes(query)) matches.push(option);
       if (matches.length === suggestionLimit) break;
     }
@@ -36,7 +39,7 @@ export default function SuggestionFilter({ label, value, options, onChange, onFo
       choose(matches[active]);
     } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
       if (!open) {
-        if (options.some((option) => String(option).toLowerCase().includes(query))) {
+        if (availableOptions.some((option) => String(option).toLowerCase().includes(query))) {
           event.preventDefault();
           setOpen(true);
           setActive(0);
@@ -60,11 +63,17 @@ export default function SuggestionFilter({ label, value, options, onChange, onFo
   return <div className="relative min-w-0">
     <label className="block text-xs font-bold">{label}
       <input className="field mt-1" value={value} autoComplete="off"
-        role="combobox" aria-autocomplete="list" aria-expanded={expanded}
+        role={hasSuggestions ? "combobox" : undefined}
+        aria-autocomplete={hasSuggestions ? "list" : undefined} aria-expanded={hasSuggestions ? expanded : undefined}
         aria-controls={expanded ? listId : undefined}
         aria-activedescendant={expanded && matches[active] !== undefined ? `${listId}-${active}` : undefined}
-        onFocus={() => { setOpen(true); onFocus?.(); }} onClick={() => setOpen(true)} onBlur={close} onKeyDown={onKeyDown}
-        onChange={(event) => { onChange(event.target.value); setOpen(true); setActive(-1); }} />
+        onFocus={hasSuggestions ? () => { setOpen(true); onFocus?.(); } : undefined}
+        onClick={hasSuggestions ? () => setOpen(true) : undefined}
+        onBlur={hasSuggestions ? close : undefined} onKeyDown={hasSuggestions ? onKeyDown : undefined}
+        onChange={(event) => {
+          onChange(event.target.value);
+          if (hasSuggestions) { setOpen(true); setActive(-1); }
+        }} />
     </label>
     {expanded && <ul ref={list} id={listId} role="listbox" aria-label={`Saran ${label}`}
       className="filter-suggestions">

@@ -484,16 +484,18 @@
   :root[data-theme="light"] .label-workspace .btn-clay { background: var(--cta); border-color: var(--cta-dark); color: #102c1c; }
 
 @layer components {
-  .settings-page { display: grid; gap: 18px; max-width: 1120px; }
+  .settings-page { --settings-section-gap: 18px; display: grid; gap: var(--settings-section-gap); max-width: 1120px; }
   .settings-xray-data { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px 20px; }
   .settings-heading, .settings-panel-heading, .settings-sync-summary { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-  .settings-heading { align-items: end; padding: 4px 0; }
+  .settings-heading { align-items: end; }
   .settings-heading p, .settings-panel p, .settings-refresh, .settings-sync-summary span { color: var(--text-muted); font-size: 12px; }
   .settings-refresh { text-align: right; }
-  .settings-connections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .settings-connections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--settings-section-gap); }
   .settings-panel { padding: clamp(16px, 3vw, 24px); }
   .settings-panel-heading { flex-wrap: wrap; }
-  .settings-panel-heading h3 { margin: 0 0 5px; font-size: 16px; }
+  .settings-panel-heading h3 { margin: 0; font-size: 16px; }
+  .settings-panel-heading p { margin-top: 5px; }
+  .settings-panel-heading + form { margin-top: 16px; }
   .settings-status { display: inline-flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
   .settings-status i { height: 7px; width: 7px; border-radius: 50%; background: currentColor; }
   .settings-status-good { color: var(--cta); }

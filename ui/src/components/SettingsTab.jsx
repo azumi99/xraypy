@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import XrayMachineSettings from "./XrayMachineSettings";
+import SettingsSection from "./SettingsSection";
 
 const labels = {
   connecting: "Menghubungkan",
@@ -99,19 +100,12 @@ export default function SettingsTab({ warehouse }) {
   const photoTotal = warehouseSync?.total ?? 0;
 
   return (
-    <div className="settings-page">
-      <header className="settings-heading">
-        <p>Warehouse <strong>{warehouse.toUpperCase()}</strong></p>
-        <span className="settings-refresh">Diperbarui setiap 5 detik</span>
-      </header>
+    <>
       {error && <p role="alert" className="dashboard-error">{error}</p>}
       <XrayMachineSettings key={warehouse} />
       <div className="settings-connections">
-        <section className="dashboard-panel settings-panel" aria-labelledby="manifest-tunnel-title">
-          <header className="settings-panel-heading">
-            <div><h3 id="manifest-tunnel-title">Tunnel manifest</h3><p>Akses database manifest warehouse ini.</p></div>
-            <StatusPill label={statusLabel(manifest)} tone={tunnelTone(manifest)} />
-          </header>
+        <SettingsSection title="Tunnel manifest" description="Akses database manifest warehouse ini."
+          status={<StatusPill label={statusLabel(manifest)} tone={tunnelTone(manifest)} />}>
           <div className="settings-actions" aria-label="Kontrol tunnel manifest">
             {[["start", "Start"], ["stop", "Stop"], ["restart", "Restart"]].map(([action, label]) => (
               <button key={action} type="button" className={action === "start" ? "btn-clay" : "btn-ghost"}
@@ -122,19 +116,12 @@ export default function SettingsTab({ warehouse }) {
               </button>
             ))}
           </div>
-        </section>
-        <section className="dashboard-panel settings-panel" aria-labelledby="database-tunnel-title">
-          <header className="settings-panel-heading">
-            <div><h3 id="database-tunnel-title">Tunnel PostgreSQL</h3><p>Database aplikasi yang dipakai bersama oleh seluruh warehouse.</p></div>
-            <StatusPill label={statusLabel(database)} tone={tunnelTone(database)} />
-          </header>
-        </section>
+        </SettingsSection>
+        <SettingsSection title="Tunnel PostgreSQL" description="Database aplikasi yang dipakai bersama oleh seluruh warehouse."
+          status={<StatusPill label={statusLabel(database)} tone={tunnelTone(database)} />} />
       </div>
-      <section className="dashboard-panel settings-panel" aria-labelledby="sync-tunnel-title">
-        <header className="settings-panel-heading">
-          <div><h3 id="sync-tunnel-title">Sinkronisasi Foto X-ray</h3><p>Pengiriman foto lokal ke server.</p></div>
-          <StatusPill label={!sync ? "Tidak diketahui" : sync.enabled ? "Aktif" : "Nonaktif"} tone={sync?.enabled ? "good" : "neutral"} />
-        </header>
+      <SettingsSection title="Sinkronisasi Foto X-ray" description="Pengiriman foto lokal ke server."
+        status={<StatusPill label={!sync ? "Tidak diketahui" : sync.enabled ? "Aktif" : "Nonaktif"} tone={sync?.enabled ? "good" : "neutral"} />}>
         {sync?.enabled && warehouseSync && (
           <>
             <div className="settings-sync-summary">
@@ -156,7 +143,7 @@ export default function SettingsTab({ warehouse }) {
             </dl>
           </>
         )}
-      </section>
-    </div>
+      </SettingsSection>
+    </>
   );
 }

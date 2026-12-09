@@ -1,7 +1,6 @@
 import { useState } from "react";
 import TableActionButton from "./TableActionButton";
-import TableFilterSection from "./TableFilterSection";
-import TableWorkspace from "./TableWorkspace";
+import SettingsSection from "./SettingsSection";
 
 export default function AccountSettings({ email, onChanged }) {
   const [newEmail, setNewEmail] = useState(email);
@@ -40,8 +39,8 @@ export default function AccountSettings({ email, onChanged }) {
     }
   }
 
-  return <TableWorkspace>
-    <TableFilterSection title="Ganti Email dan Password">
+  return (
+    <SettingsSection title="Ganti Email dan Password">
       <form className="grid gap-3" onSubmit={save}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold">Email login
@@ -64,6 +63,6 @@ export default function AccountSettings({ email, onChanged }) {
           {busy ? "Menyimpan…" : "Simpan Perubahan"}
         </TableActionButton></div>
       </form>
-    </TableFilterSection>
-  </TableWorkspace>;
+    </SettingsSection>
+  );
 }

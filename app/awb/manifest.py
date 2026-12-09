@@ -156,31 +156,44 @@ async def fetch_cas_bc11(mawbs):
         return {}
 
 
-def _search_cas_bc11(number):
+def _search_cas_bc11(number, *, suggestions=False):
+    column = "TRIM(h.no_bc11)" if suggestions else "d.no_bl_awb"
+    condition = "LOWER(TRIM(h.no_bc11)) LIKE %s ESCAPE '!'" if suggestions else "TRIM(h.no_bc11) = %s"
+    order_limit = "ORDER BY value LIMIT 10" if suggestions else ""
+    value = (
+        "%" + number.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        if suggestions else number
+    )
     conn = _connect("cas")
     try:
         with conn.cursor() as cursor:
             cursor.execute(
-                """SELECT DISTINCT d.no_bl_awb AS mawb
+                f"""SELECT DISTINCT {column} AS value
                    FROM tpsonline_cas.mohon_plp AS h
                    JOIN tpsonline_cas.mohon_plp_det AS d ON d.id_mohon = h.id_mohon
-                   WHERE TRIM(h.no_bc11) = %s AND d.no_bl_awb <> ''
+                   WHERE {condition} AND d.no_bl_awb <> '' AND TRIM(h.no_bc11) <> ''
                      AND NOT EXISTS (
                          SELECT 1
                          FROM tpsonline_cas.mohon_plp_det AS newer
                          JOIN tpsonline_cas.mohon_plp AS header ON header.id_mohon = newer.id_mohon
                          WHERE newer.no_bl_awb = d.no_bl_awb AND header.id_mohon > h.id_mohon
                            AND TRIM(header.no_bc11) <> ''
-                     )""",
-                (number,),
+                     )
+                   {order_limit}""",
+                (value,),
             )
-            return sorted({row["mawb"].strip().upper() for row in cursor.fetchall()})
+            values = [row["value"] for row in cursor.fetchall()]
+            return values if suggestions else sorted({value.strip().upper() for value in values})
     finally:
         conn.close()
 
 
 async def search_cas_bc11(number):
     return await asyncio.to_thread(_search_cas_bc11, number)
+
+
+async def suggest_cas_bc11(query):
+    return await asyncio.to_thread(_search_cas_bc11, query, suggestions=True)
 
 
 def _mawb_lookup(warehouse, hawb):
