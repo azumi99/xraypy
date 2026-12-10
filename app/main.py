@@ -33,6 +33,10 @@ from .clearance import router as clearance_router
 from .login_rate_limit import LoginRateLimiter
 from .manifest_tunnels import manifest_tunnels
 from .pipeline import Pipeline
+from .notifications import (
+    push_enabled, remove_session_devices, renew_session_devices,
+    router as notifications_router, run_push_worker, worker_script,
+)
 from .menu_access import allowed_menus, api_allowed, granted_read_allowed, page_allowed
 from .security import (
     COOKIE,
@@ -160,8 +164,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.dedup.store,
             settings.pipeline_mode,
         )
+        fcm_task = asyncio.create_task(run_push_worker(settings, store)) if push_enabled(settings, store) else None
         yield
-        background_tasks = [task for task in (sync_task, awb_task) if task is not None]
+        background_tasks = [task for task in (sync_task, awb_task, fcm_task) if task is not None]
         for task in background_tasks:
             task.cancel()
         await asyncio.gather(*background_tasks, return_exceptions=True)
@@ -239,20 +244,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         and request.state.label_pjt_code)
                 ):
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
+            if user and path.startswith("/api/notifications") and "/awb" not in allowed_menus(user):
+                return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and user.get("role") == "bc":
                 auth_path = path.startswith("/api/auth/")
                 read_only = request.method in ("GET", "HEAD") and (
                     path.startswith("/crops/")
-                    or path in {"/api/awb", "/api/awb/table", "/api/awb/table-suggestions",
+                    or path in {"/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/rescans",
                                 "/api/session/state", "/api/session/batches",
                                 "/api/sync/status", "/api/sync/photo", "/api/labels", "/api/labels/template"}
                     or (path == "/api/awb/waiting" and "/live" in allowed_menus(user))
                     or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest)?", path)
                 )
-                allowed_post = request.method == "POST" and path in (
-                    "/api/awb/matrix/export", "/api/labels/import", "/api/labels/delete-many",
+                allowed_post = request.method == "POST" and (
+                    path in ("/api/awb/matrix/export", "/api/labels/import", "/api/labels/delete-many")
+                    or re.fullmatch(r"/api/(?:awb/[0-9]+/rescan|notifications/read/[0-9]+)", path)
                 )
-                if not (auth_path or read_only or allowed_post or granted_read_allowed(path, request.method, user)):
+                if not (auth_path or path in ("/api/notifications", "/api/notifications/config", "/api/notifications/device") or read_only or allowed_post or granted_read_allowed(path, request.method, user)):
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and user.get("menu_access") is not None and not api_allowed(
                 path, request.method, allowed_menus(user),
@@ -273,6 +281,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     # Sliding refresh: sesi aktif tidak pernah kedaluwarsa;
                     # masa berlaku mutlak tetap 3 bulan per token.
                     token, fresh = issue_session(settings, session_user)
+                    await renew_session_devices(getattr(app.state, "store", None), claims["jti"], fresh)
                     app.state.revoked_jtis.add(claims["jti"])
                     response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
                                         samesite="strict", secure=request.url.scheme == "https", path="/")
@@ -291,6 +300,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         selected = warehouse_user(user, body.warehouse) if user and user.get("account_role") == "multiple_warehouse" else None
         if not selected:
             raise HTTPException(403, "Akses gudang tidak tersedia.")
+        await remove_session_devices(getattr(app.state, "store", None), claims["jti"])
         token, _ = issue_session(settings, selected)
         app.state.revoked_jtis.add(claims["jti"])
         response = JSONResponse({"authenticated": True, "user": public_user(selected)}, headers={"Cache-Control": "no-store"})
@@ -392,6 +402,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def logout(request: Request):
         claims = session_claims(request)
         if claims:
+            await remove_session_devices(getattr(app.state, "store", None), claims["jti"])
             app.state.revoked_jtis.add(claims["jti"])
         response = JSONResponse({"authenticated": False, "user": None}, headers={"Cache-Control": "no-store"})
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict", secure=request.url.scheme == "https")
@@ -404,6 +415,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(live_monitor_router, prefix="/api")
     app.include_router(daily_report_router, prefix="/api")
     app.include_router(awb_router, prefix="/api")
+    app.include_router(notifications_router, prefix="/api")
+    app.add_api_route("/firebase-messaging-sw.js", worker_script, methods=["GET"], include_in_schema=False)
     from .settings_router import router as settings_router
     app.include_router(settings_router, prefix="/api")
     from .photo_delivery import router as photo_delivery_router

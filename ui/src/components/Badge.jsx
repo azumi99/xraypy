@@ -6,6 +6,8 @@ const statusTones = new Map([
   ["QUEUED", "warning"],
   ["REVIEW", "warning"],
   ["WAITING", "pending"],
+  ["RESCAN", "warning"],
+  ["REWAITING", "pending"],
   ["LOADING", "pending"],
   ["OVER EXPECTED", "danger"],
 ]);

@@ -277,10 +277,15 @@ def test_bc_account_has_warehouse_scoped_label_access(client, warehouse):
         assert current_warehouse() == warehouse
         return ["H1"]
 
+    async def get_awb(awb_id):
+        assert current_warehouse() == warehouse and awb_id == 1
+        return None
+
     client.app.state.store = SimpleNamespace(
         list_labels=list_labels, import_labels=import_labels, delete_labels=delete_labels,
-        awb_table_page=awb_table_page, awb_table_suggestions=awb_table_suggestions,
+        awb_table_page=awb_table_page, awb_table_suggestions=awb_table_suggestions, get_awb=get_awb,
     )
+    assert client.post("/api/awb/1/rescan", json={"reason": "Citra kabur", "priority": "Normal"}).status_code == 404
     assert client.get("/api/awb/table").json() == {"items": [], "record_count": 0, "row_count": 0}
     assert client.get("/api/awb/table-suggestions?field=hawb").json() == ["H1"]
     for page in ("matrix", "labels", "labels/guide"):
@@ -720,6 +725,8 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         assert [row["id"] for row in grouped["items"]] == [latest.id, awbs[0]["id"]]
         assert [row["bc11"] for row in grouped["items"]] == ["000123", "000123"]
         assert [row["pjt_code"] for row in grouped["items"]] == ["PJT-CAS", "PJT-CAS"]
+        detail = client.get(f"/api/awb/{latest.id}", params={"include_table": True}).json()
+        assert detail == page_one["items"][0]
         monkeypatch.setattr(manifest, "_search_cas_bc11", lambda number: {
             "000123": ["DIFFERENT-MAWB"],
         }.get(number, []))

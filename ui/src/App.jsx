@@ -1,9 +1,16 @@
+import casLogo from "./assets/warehouse-cas.png";
+import bgdLogo from "./assets/warehouse-bgd.png";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import api from "./api";
+import api, { post } from "./api";
 import { useStream } from "./hooks/useStream";
+import useRescanPush from "./hooks/useRescanPush";
 import LiveTab from "./components/LiveTab";
 import LiveMonitor from "./components/LiveMonitor";
 import AwbTab from "./components/AwbTab";
+import RescanQueueTab from "./components/RescanQueueTab";
+import RescanNotifications from "./components/RescanNotifications";
+import Badge from "./components/Badge";
+import TableActionButton from "./components/TableActionButton";
 import MatrixTab from "./components/MatrixTab";
 import { BoxIcon } from "./icons";
 import { canOpenMenu, menusForUser, PAGE_TITLES } from "./navigation";
@@ -11,7 +18,8 @@ import AwbDetailPage from "./components/AwbDetailPage";
 import ClearanceTypeTab from "./components/ClearanceTypeTab";
 import LabelsTab from "./components/LabelsTab";
 import PrintLabelGuide from "./components/PrintLabelGuide";
-import { excelImportDetailId, excelImportPaths, warehousePath } from "./routes";
+import { awbRescanDetailId, excelImportDetailId, excelImportPaths, warehousePath } from "./routes";
+import { rescanFromAwb, RESCAN_REQUESTS_CHANGED } from "./awbRescans";
 import SettingsTab from "./components/SettingsTab";
 import AccountSettings from "./components/AccountSettings";
 import UsersTab from "./components/UsersTab";
@@ -200,7 +208,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const settingsPath = warehousePath("/settings", user.access);
   const menus = menusForUser(user);
   const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) || (user.pjt_code && requestedPath === settingsPath)
-    ? requestedPath : labelsPath) : readOnly && !/^\/(?:dashboard|live|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPage)
+    ? requestedPath : labelsPath) : readOnly && requestedPage !== "/awb/rescan" && !awbRescanDetailId(requestedPage) && !/^\/(?:dashboard|live|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPage)
     ? warehousePath("/dashboard", user.access)
     : (requestedPage === "/users" || excelImportPaths.includes(`/${requestedPage.split("/")[1]}`))
       ? warehousePath("/dashboard", user.access) : requestedPath;
@@ -223,6 +231,69 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const activePath = path === "/no-access" ? path : `/${tab}` in PAGE_TITLES ? `/${tab}` : "/live";
   const awbDetailMatch = path.match(/^\/awb\/(\d+)$/);
   const awbDetailId = awbDetailMatch ? Number(awbDetailMatch[1]) : null;
+  const canViewRescan = !printOnly && !admin && canOpenMenu("/awb", menus);
+  const rescanDetailId = canViewRescan ? awbRescanDetailId(path) : null;
+  const awbView = path === "/awb/rescan" ? "rescan" : "queue";
+  const [rescanItems, setRescanItems] = useState([]);
+  const [rescanLoadError, setRescanLoadError] = useState(false);
+  const [rescanCount, setRescanCount] = useState(0);
+  const [notificationItems, setNotificationItems] = useState([]);
+  const [pushNotice, setPushNotice] = useState(null);
+  const seenPushes = useRef(new Set());
+  const handlePush = useCallback((data) => {
+    if (data?.kind !== "awb.rescan_requested" || data.warehouse !== user.access
+        || !/^\d+$/.test(data.awb_id) || !/^\d+$/.test(data.notification_id)
+        || seenPushes.current.has(data.notification_id)) return;
+    if (seenPushes.current.size >= 100) seenPushes.current.clear();
+    seenPushes.current.add(data.notification_id);
+    setPushNotice({ id: data.awb_id, warehouse: data.warehouse, body: data.body });
+    window.dispatchEvent(new Event(RESCAN_REQUESTS_CHANGED));
+  }, [user.access]);
+  const push = useRescanPush(canViewRescan, user, handlePush);
+  useEffect(() => {
+    if (!pushNotice) return;
+    const timeout = setTimeout(() => setPushNotice(null), 12000);
+    return () => clearTimeout(timeout);
+  }, [pushNotice]);
+
+  useEffect(() => {
+    if (!canViewRescan) return;
+    const controller = new AbortController();
+    setNotificationItems([]);
+    setRescanCount(0);
+    const refresh = () => {
+      api("/notifications", { signal: controller.signal, cache: "no-store" })
+        .then(({ items, unread_count }) => {
+          if (controller.signal.aborted) return;
+          setNotificationItems(items.map(rescanFromAwb).filter(Boolean));
+          setRescanCount(unread_count ?? 0);
+        })
+        .catch(() => {});
+      api("/awb/rescans", { signal: controller.signal, cache: "no-store" })
+        .then(({ items }) => {
+          if (controller.signal.aborted) return;
+          const next = items.map(rescanFromAwb).filter(Boolean);
+          setRescanItems((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+          setRescanLoadError(false);
+        })
+        .catch(() => { if (!controller.signal.aborted) setRescanLoadError(true); });
+    };
+    refresh();
+    const interval = setInterval(refresh, 15000);
+    window.addEventListener(RESCAN_REQUESTS_CHANGED, refresh);
+    return () => {
+      controller.abort();
+      clearInterval(interval);
+      window.removeEventListener(RESCAN_REQUESTS_CHANGED, refresh);
+    };
+  }, [canViewRescan, user.access]);
+  useEffect(() => {
+    const id = rescanDetailId ?? awbDetailId;
+    if (!canViewRescan || !id) return;
+    post(`/notifications/read/${id}`)
+      .then(() => window.dispatchEvent(new Event(RESCAN_REQUESTS_CHANGED)))
+      .catch(() => {});
+  }, [canViewRescan, rescanDetailId, awbDetailId, user.access]);
   const importDetailId = excelImportDetailId(path);
   const [switchingWarehouse, setSwitchingWarehouse] = useState(false);
   const [warehouseError, setWarehouseError] = useState("");
@@ -278,17 +349,26 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   return (
     <div className="min-h-screen md:flex">
       <aside className="bg-[var(--bg)] border-b-2 md:border-b-0 md:border-r-2 border-[var(--border)] px-4 py-4 flex flex-col gap-4 md:overflow-y-auto md:gap-6 md:w-60 md:h-screen md:sticky md:top-0 md:shrink-0">
-        <div className="flex gap-3 items-center px-1.5">
-          <span className="grid place-items-center w-10 h-10 rounded-xl bg-[var(--secondary)] border-3 border-[var(--text)] shadow-[4px_4px_0_var(--text)] shrink-0 text-[var(--text)]">
-            <BoxIcon />
-          </span>
-          <div>
-            <b className="block text-[16px] font-extrabold tracking-tight">Xray Cargo</b>
+        <div className="flex flex-col gap-3">
+          <div className="flex gap-3 items-center px-1.5">
+            <span className="grid place-items-center w-10 h-10 rounded-xl bg-[var(--secondary)] border-3 border-[var(--text)] shadow-[4px_4px_0_var(--text)] shrink-0 text-[var(--text)]">
+              <BoxIcon />
+            </span>
+            <div className="flex min-w-0 flex-col items-start gap-0.5">
+              <b className="block text-[16px] font-extrabold tracking-tight">Xray Cargo</b>
+            </div>
+            <button type="button" className="btn-ghost ml-auto min-h-11 md:hidden"
+              aria-expanded={menuOpen} aria-controls="operator-menu" onClick={() => setMenuOpen((open) => !open)}>
+              {menuOpen ? "Tutup menu" : "Menu"}
+            </button>
           </div>
-          <button type="button" className="btn-ghost ml-auto min-h-11 md:hidden"
-            aria-expanded={menuOpen} aria-controls="operator-menu" onClick={() => setMenuOpen((open) => !open)}>
-            {menuOpen ? "Tutup menu" : "Menu"}
-          </button>
+          {!admin && (user.access === "cas" || user.access === "bgd") && (
+            <div className="self-start rounded-md bg-white px-2 py-1">
+              <img className={`object-contain ${user.access === "bgd" ? "h-8 max-w-32" : "h-5 max-w-24"}`}
+                src={user.access === "cas" ? casLogo : bgdLogo}
+                alt={user.access === "cas" ? "CAS" : "PT. Mitra Adira Utama"} />
+            </div>
+          )}
         </div>
         <div id="operator-menu" className={`${menuOpen ? "flex" : "hidden"} flex-col gap-4 md:flex md:flex-1 md:gap-6`}>
         <nav aria-label="Navigasi utama" className="grid grid-cols-2 md:grid-cols-1 gap-1.5">
@@ -341,10 +421,10 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
       </aside>
 
       <div className="flex-1 min-w-0">
-        <div className="flex items-center justify-between px-4 sm:px-7 pt-6">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-7 pt-6">
           <div>
-            {awbDetailId ? (
-              <button className="btn-ghost" onClick={() => navigate("/awb")}>← Kembali</button>
+            {awbDetailId || rescanDetailId ? (
+              <button className="btn-ghost" onClick={() => navigate(rescanDetailId ? "/awb/rescan" : "/awb")}>← Kembali</button>
             ) : (
               <>
                 <div className="text-muted text-xs font-bold uppercase tracking-[0.08em]">Xray Cargo</div>
@@ -354,7 +434,19 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
               </>
             )}
           </div>
+          {canViewRescan && <RescanNotifications key={`${user.access}:${path}`} items={notificationItems} count={rescanCount} push={push}
+            onOpenDetail={(id) => navigate(`/awb/rescan/${id}`)} onOpenList={() => navigate("/awb/rescan")} />}
         </div>
+        {canViewRescan && pushNotice?.warehouse === user.access && <section
+          role="status" aria-label="Pengajuan rescan baru" className="rescan-push-toast panel">
+          <strong>{pushNotice.body || "Ada pengajuan rescan X-ray baru."}</strong>
+          <button type="button" className="rescan-notification-footer" onClick={() => {
+            navigate(`/awb/rescan/${pushNotice.id}`);
+            setPushNotice(null);
+          }}>Lihat detail</button>
+          <button type="button" className="rescan-notification-footer muted"
+            onClick={() => setPushNotice(null)}>Tutup</button>
+        </section>}
         <main className="p-4 sm:px-7 pb-7 w-full min-w-0">
           {activePath === "/no-access" && <p className="panel" role="status">Belum ada menu yang diberikan ke akun ini.</p>}
           {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} /></Suspense>}
@@ -365,8 +457,22 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
               visible={activePath === "/live"} readOnly={readOnly} onSessionChange={refreshSession} onEvent={onEvent}
               connected={connected} waitingEventsAvailable={waitingEventsAvailable} />
           </div>}
-          {activePath === "/awb" && !awbDetailId && (
-            <AwbTab key={user.access} warehouse={user.access} readOnly onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />
+          {activePath === "/awb" && !awbDetailId && !rescanDetailId && (
+            <div className="grid min-w-0 gap-3">
+              {canViewRescan && <div className="label-workspace flex gap-2" role="group" aria-label="Tampilan Queue AWB">
+                <TableActionButton primary={awbView === "queue"} aria-pressed={awbView === "queue"} onClick={() => navigate("/awb")}>Queue</TableActionButton>
+                <div className="relative">
+                  <TableActionButton primary={awbView === "rescan"} aria-pressed={awbView === "rescan"}
+                    aria-label={`Rescan, ${rescanCount} notifikasi belum dibaca`} onClick={() => navigate("/awb/rescan")}>
+                    Rescan
+                  </TableActionButton>
+                  {rescanCount > 0 && <span className="rescan-tab-count" aria-hidden="true"><Badge tone="warning">{rescanCount}</Badge></span>}
+                </div>
+              </div>}
+              {canViewRescan && awbView === "rescan" ?
+                <RescanQueueTab key={user.access} warehouse={user.access} items={rescanItems} loadError={rescanLoadError} onOpenDetail={(id) => navigate(`/awb/rescan/${id}`)} /> :
+                <AwbTab key={user.access} warehouse={user.access} readOnly onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />}
+            </div>
           )}
           {activePath === "/daily-report" && <Suspense fallback={<div className="panel muted">Memuat rekap…</div>}>
             <DailyReportTab key={user.access} />
@@ -388,13 +494,15 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
             <AccountSettings email={user.email} onChanged={onAccountChanged} />
             {!printOnly && <SettingsTab warehouse={user.access} />}
           </div>}
-          {awbDetailId && (
+          {(awbDetailId || rescanDetailId) && (
             <AwbDetailPage
-              key={user.access}
-              id={awbDetailId}
+              key={`${user.access}:${user.email}:${path}`}
+              id={rescanDetailId ?? awbDetailId}
+              rescanDetail={Boolean(rescanDetailId)}
               warehouse={user.access}
               readOnly
-              onBack={() => navigate("/awb")}
+              canRescan={canViewRescan}
+              onBack={() => navigate(rescanDetailId ? "/awb/rescan" : "/awb")}
               onChanged={refreshSession}
             />
           )}

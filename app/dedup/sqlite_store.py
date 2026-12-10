@@ -270,6 +270,9 @@ class SqliteStore(IdentityStore):
                     raw.execute(f"UPDATE {table} SET status_ceisa='queued' WHERE status_ceisa='waiting'")
                     if "ceisa_response" not in cols:
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN ceisa_response TEXT")
+                    for field in ("reason", "priority", "notes", "requested_by", "requested_at", "queued_at"):
+                        if f"rescan_{field}" not in cols:
+                            raw.execute(f"ALTER TABLE {table} ADD COLUMN rescan_{field} TEXT")
                 for table in ("label_print_bgd", "label_print_cas"):
                     columns = {row[1] for row in raw.execute(f"PRAGMA table_info({table})")}
                     if "pjt_code" not in columns:
@@ -344,6 +347,59 @@ class SqliteStore(IdentityStore):
                         raw.execute(f"DROP INDEX IF EXISTS ix_{table}_daily_xray")
                     if raw.execute("PRAGMA foreign_key_check").fetchone():
                         raise RuntimeError("Foreign key violation after AWB migration")
+                    raw.execute("""CREATE TABLE IF NOT EXISTS notification (
+                        id INTEGER PRIMARY KEY,
+                        warehouse TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        awb_id INTEGER NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE (warehouse, kind, awb_id, created_at)
+                    )""")
+                    raw.execute("""CREATE TABLE IF NOT EXISTS notification_read (
+                        notification_id INTEGER NOT NULL REFERENCES notification(id) ON DELETE CASCADE,
+                        email TEXT NOT NULL,
+                        read_at TEXT NOT NULL,
+                        PRIMARY KEY (notification_id, email)
+                    )""")
+                    raw.execute("""CREATE TABLE IF NOT EXISTS awb_rescan_archive (
+                        warehouse TEXT NOT NULL,
+                        awb_id INTEGER NOT NULL,
+                        queued_at TEXT NOT NULL,
+                        captured_at TEXT,
+                        crop_ref TEXT,
+                        crop_ref_side TEXT,
+                        PRIMARY KEY (warehouse, awb_id, queued_at)
+                    )""")
+                    for warehouse in ("bgd", "cas"):
+                        table = f"awb_{warehouse}"
+                        parcel_table = f"parcel_identity_{warehouse}"
+                        raw.execute(f"""CREATE TRIGGER IF NOT EXISTS record_awb_rescan_archive_{warehouse}
+                            AFTER UPDATE OF status ON {table}
+                            WHEN OLD.status = 'RESCAN' AND NEW.status = 'REWAITING'
+                                AND NEW.rescan_queued_at IS NOT NULL
+                            BEGIN
+                                INSERT OR IGNORE INTO awb_rescan_archive
+                                SELECT '{warehouse}', OLD.id, NEW.rescan_queued_at,
+                                       p.created_at, p.crop_ref, p.crop_ref_side
+                                FROM {parcel_table} p WHERE p.id = OLD.parcel_id
+                                AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL);
+                            END""")
+                        raw.execute(f"""INSERT OR IGNORE INTO awb_rescan_archive
+                            SELECT ?, a.id, a.rescan_queued_at, p.created_at, p.crop_ref, p.crop_ref_side
+                            FROM {table} a JOIN {parcel_table} p ON p.id = a.parcel_id
+                            WHERE a.status = 'REWAITING' AND a.rescan_queued_at IS NOT NULL
+                            AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)""",
+                            (warehouse,))
+                        raw.execute(f"""INSERT OR IGNORE INTO notification (warehouse, kind, awb_id, created_at)
+                            SELECT ?, 'awb.rescan_requested', id, rescan_requested_at FROM {table}
+                            WHERE status IN ('RESCAN', 'REWAITING') AND rescan_requested_at IS NOT NULL""", (warehouse,))
+                        raw.execute(f"""CREATE TRIGGER IF NOT EXISTS record_rescan_notification_{warehouse}
+                            AFTER UPDATE OF status ON {table}
+                            WHEN OLD.status <> 'RESCAN' AND NEW.status = 'RESCAN' AND NEW.rescan_requested_at IS NOT NULL
+                            BEGIN
+                                INSERT OR IGNORE INTO notification (warehouse, kind, awb_id, created_at)
+                                VALUES ('{warehouse}', 'awb.rescan_requested', NEW.id, NEW.rescan_requested_at);
+                            END""")
                     raw.commit()
                 except Exception:
                     raw.rollback()
@@ -404,8 +460,7 @@ class SqliteStore(IdentityStore):
             with self._lock:
                 rows = self._connect().execute(
                     "SELECT i.id AS identity_id, i.crop_ref, i.crop_ref_side, i.awb_id, "
-                    "a.id, a.awb_number, a.batch_id, a.status, a.parcel_id, a.created_at, "
-                    "a.hawb_number, a.part, a.total, a.label_photo_ref, a.timecreated, a.status_ceisa, a.ceisa_response "
+                    "a.* "
                     "FROM parcel_identity i LEFT JOIN awb a ON a.id=i.awb_id "
                     "WHERE i.crop_ref=? OR i.crop_ref_side=?", (ref, ref)).fetchall()
                 if len(rows) != 1:
@@ -908,20 +963,23 @@ class SqliteStore(IdentityStore):
         return int(row["nxt"])
 
     def _pair_next_awb_sync(
-        self, conn: sqlite3.Connection, parcel_id: int, batch_id: str
+        self, conn: sqlite3.Connection, parcel_id: int, batch_id: str, rescan_awb_id: int | None = None,
     ) -> AwbRecord | None:
         row = conn.execute(
-            "SELECT id FROM awb WHERE status='WAITING' AND (batch_id IS NULL OR batch_id=?)"
-            " ORDER BY created_at, id LIMIT 1",
+            "SELECT id, status FROM awb WHERE status IN ('WAITING', 'REWAITING') AND (batch_id IS NULL OR batch_id=?)"
+            " ORDER BY COALESCE(rescan_queued_at, created_at), id LIMIT 1",
             (batch_id,),
         ).fetchone()
-        if row is None:
+        if row is None or (rescan_awb_id is not None and (row["id"], row["status"]) != (rescan_awb_id, "REWAITING")):
             return None
         conn.execute(
-            """UPDATE awb SET status='PAIRED', parcel_id=?, paired_at=?
+            """UPDATE awb SET status='PAIRED', parcel_id=?, paired_at=?,
+               status_ceisa=CASE WHEN status='REWAITING' THEN 'queued' ELSE status_ceisa END,
+               ceisa_response=CASE WHEN status='REWAITING' THEN NULL ELSE ceisa_response END
                WHERE id=?""",
             (parcel_id, self._now(), row["id"]),
         )
+        conn.execute("UPDATE parcel_identity SET awb_id=NULL WHERE awb_id=? AND id<>?", (row["id"], parcel_id))
         conn.execute("UPDATE parcel_identity SET awb_id=? WHERE id=?", (row["id"], parcel_id))
         return _map_awb_row(conn.execute("SELECT * FROM awb WHERE id=?", (row["id"],)).fetchone())
 
@@ -971,8 +1029,8 @@ class SqliteStore(IdentityStore):
                         kw["embedding"].astype(np.float32).tobytes(),
                     ),
                 )
-                awb = self._pair_next_awb_sync(conn, identity_id, kw["batch_id"])
-                if kw["require_awb"] and awb is None:
+                awb = self._pair_next_awb_sync(conn, identity_id, kw["batch_id"], kw.get("rescan_awb_id"))
+                if (kw["require_awb"] or kw.get("rescan_awb_id") is not None) and awb is None:
                     raise AwbRequiredError("no WAITING AWB available for NEW parcel")
                 conn.commit()
             except sqlite3.IntegrityError as exc:
@@ -1182,10 +1240,19 @@ class SqliteStore(IdentityStore):
             row = conn.execute("SELECT * FROM awb WHERE id=?", (cursor.lastrowid,)).fetchone()
         return _map_awb_row(row)
 
-    def _list_awbs_sync(self, status: str | None) -> list[AwbRecord]:
+    def _list_awbs_sync(self, status: str | tuple[str, ...] | None) -> list[AwbRecord]:
         with self._lock:
             conn = self._connect()
-            if status:
+            if status == "WAITING":
+                rows = conn.execute(
+                    """SELECT * FROM awb WHERE status IN ('WAITING', 'REWAITING')
+                       ORDER BY COALESCE(rescan_queued_at, created_at), id"""
+                ).fetchall()
+            elif isinstance(status, tuple):
+                rows = conn.execute(
+                    "SELECT * FROM awb WHERE status IN (SELECT value FROM json_each(?))", (json.dumps(status),),
+                ).fetchall()
+            elif status:
                 rows = conn.execute(
                     "SELECT * FROM awb WHERE status=? ORDER BY created_at, id", (status,)
                 ).fetchall()
@@ -1193,8 +1260,79 @@ class SqliteStore(IdentityStore):
                 rows = conn.execute("SELECT * FROM awb ORDER BY created_at").fetchall()
         return [_map_awb_row(r) for r in rows]
 
-    async def list_awbs(self, status: str | None = None) -> list[AwbRecord]:
+    async def list_awbs(self, status: str | tuple[str, ...] | None = None) -> list[AwbRecord]:
         return await asyncio.to_thread(self._list_awbs_sync, status)
+
+    async def list_rescan_notifications(self, email):
+        def fetch():
+            with self._lock:
+                return self._connect().execute(
+                    """SELECT n.id AS notification_id, r.read_at,
+                       COUNT(*) FILTER (WHERE r.read_at IS NULL) OVER () AS unread_count, a.*
+                       FROM notification n
+                       LEFT JOIN notification_read r ON r.notification_id=n.id AND r.email=?
+                       JOIN awb a ON a.id=n.awb_id AND a.rescan_requested_at=n.created_at
+                       WHERE n.warehouse=? AND n.kind='awb.rescan_requested'
+                         AND a.status IN ('RESCAN', 'REWAITING')
+                       ORDER BY n.id DESC LIMIT 50""", (email, current_warehouse()),
+                ).fetchall()
+        rows = await asyncio.to_thread(fetch)
+        return (rows[0]["unread_count"] if rows else 0,
+                [(row["notification_id"], row["read_at"], _map_awb_row(row)) for row in rows])
+
+    async def mark_rescan_notification_read(self, awb_id, email):
+        def write():
+            with self._lock:
+                conn = self._connect()
+                with conn:
+                    conn.execute(
+                        """INSERT INTO notification_read (notification_id, email, read_at)
+                           SELECT n.id, ?, ? FROM notification n
+                           JOIN awb a ON a.id=n.awb_id AND a.rescan_requested_at=n.created_at
+                           WHERE n.warehouse=? AND n.awb_id=? AND n.kind='awb.rescan_requested'
+                             AND a.status IN ('RESCAN', 'REWAITING')
+                           ON CONFLICT DO NOTHING""", (email, self._now(), current_warehouse(), awb_id),
+                    )
+        await asyncio.to_thread(write)
+
+    async def request_awb_rescan(self, awb_id, reason, priority, notes, requested_by):
+        return await asyncio.to_thread(
+            self._update_rescan,
+            """UPDATE awb SET status='RESCAN', rescan_reason=?, rescan_priority=?,
+                      rescan_notes=?, rescan_requested_by=?, rescan_requested_at=?, rescan_queued_at=NULL
+               WHERE id=? AND status='PAIRED' AND EXISTS (
+                   SELECT 1 FROM parcel_identity p WHERE p.id=parcel_id
+                   AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)
+               ) RETURNING *""",
+            (reason, priority, notes, requested_by, self._now(), awb_id),
+        )
+
+    async def list_awb_rescan_archive(self, awb_id):
+        def lookup():
+            with self._lock:
+                return [dict(row) for row in self._connect().execute(
+                    """SELECT queued_at, captured_at, crop_ref, crop_ref_side FROM awb_rescan_archive
+                       WHERE warehouse=? AND awb_id=? ORDER BY queued_at DESC""",
+                    (warehouse, awb_id),
+                )]
+
+        warehouse = current_warehouse()
+        return await asyncio.to_thread(lookup)
+
+    async def queue_awb_rescan(self, awb_id, requested_at):
+        return await asyncio.to_thread(
+            self._update_rescan,
+            """UPDATE awb SET status='REWAITING', rescan_queued_at=?, batch_id=NULL
+               WHERE id=? AND status='RESCAN' AND rescan_requested_at=? RETURNING *""",
+            (self._now(), awb_id, requested_at),
+        )
+
+    def _update_rescan(self, sql, params):
+        with self._lock:
+            conn = self._connect()
+            with conn:
+                row = conn.execute(sql, params).fetchone()
+                return _map_awb_row(row) if row is not None else None
 
     async def daily_xray_captures(self, start, end):
         def lookup():
@@ -1268,10 +1406,10 @@ class SqliteStore(IdentityStore):
         def _run() -> bool:
             with self._lock:
                 conn = self._connect()
-                awb = conn.execute("SELECT awb_number, status FROM awb WHERE id=?", (awb_id,)).fetchone()
+                awb = conn.execute("SELECT awb_number, parcel_id FROM awb WHERE id=?", (awb_id,)).fetchone()
                 if awb is None:
                     return False
-                if awb["status"] == "PAIRED":
+                if awb["parcel_id"] is not None:
                     if not force:
                         return False
                     unlinked = conn.execute(
@@ -1303,6 +1441,12 @@ def _map_awb_row(row) -> AwbRecord:
         timecreated=row["timecreated"],
         status_ceisa=row["status_ceisa"],
         ceisa_response=row["ceisa_response"],
+        rescan_queued_at=row["rescan_queued_at"],
+        rescan_requested_at=row["rescan_requested_at"],
+        rescan_requested_by=row["rescan_requested_by"],
+        rescan_notes=row["rescan_notes"],
+        rescan_priority=row["rescan_priority"],
+        rescan_reason=row["rescan_reason"],
         batch_id=row["batch_id"],
         status=row["status"],
         parcel_id=row["parcel_id"],

@@ -1,11 +1,14 @@
 import Badge, { StatusBadge } from "./Badge";
+import RescanDialog from "./RescanDialog";
+import XrayPhotoPreview from "./XrayPhotoPreview";
+import { rescanFromAwb, RESCAN_REQUESTS_CHANGED, RESCAN_STATUSES } from "../awbRescans";
 import { useEffect, useState } from "react";
 import api, { del } from "../api";
 import { useAwbDisplayStore } from "../store/awbDisplay";
 import { photoPath, photoRefs, photoSyncLabel, photoSyncPaths, photoSyncStatus } from "../photoSync";
+import { formatTableDateTime } from "../tableDates";
 
 const photoUrl = (ref) => `/api/sync/photo?ref=${encodeURIComponent(ref)}`;
-
 const syncTones = { synced: "success", pending: "pending", failed: "danger", stored: "info", missing: "warning" };
 
 function PhotoSyncBadge({ enabled, items, reference }) {
@@ -13,16 +16,48 @@ function PhotoSyncBadge({ enabled, items, reference }) {
   return <div className="awb-photo-status"><Badge tone={tone}>{photoSyncLabel(enabled, items, reference)}</Badge></div>;
 }
 
-function PhotoImage({ reference, alt }) {
+function RescanInfo({ item }) {
+  const [label, tone] = RESCAN_STATUSES[item.status];
+  const fields = [
+    ["Alasan", item.reason], ["Prioritas", item.priority], ["Catatan", item.notes],
+    ["Pemohon", item.requestedBy],
+    ["Waktu pengajuan (WIB)", item.requestedAt ? formatTableDateTime(Date.parse(item.requestedAt)) : null],
+  ];
+  return <section className="panel label-workspace" aria-labelledby="rescan-info-title">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h3 id="rescan-info-title">Keterangan Rescan</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={tone}>{label}</Badge>
+      </div>
+    </div>
+    <dl className="awb-info-list">
+      {fields.map(([name, value]) => <div key={name}><dt>{name}</dt><dd className="whitespace-pre-wrap">{value || "—"}</dd></div>)}
+    </dl>
+  </section>;
+}
+
+function PhotoImage({ reference, alt, zoomable = false, compact = false }) {
   const sources = [...new Set([photoUrl(reference), photoPath(reference)].filter(Boolean))];
   const [sourceIndex, setSourceIndex] = useState(0);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const src = sources[sourceIndex];
 
   if (!src) return <div className="awb-scan-empty" role="status">Foto tidak dapat dimuat</div>;
+  const image = <img src={src} alt={alt} onError={() => setSourceIndex((index) => index + 1)} />;
+  if (zoomable) return <>
+    <button type="button" className={compact ? "awb-archive-photo" : "awb-scan-image awb-scan-preview-trigger"} aria-haspopup="dialog"
+      aria-label={`Buka preview ${alt}`} onClick={() => setPreviewOpen(true)}>
+      {compact ? <>
+        <img src={src} alt="" loading="lazy"
+          onError={() => setSourceIndex((index) => index + 1)} />
+        <span>{alt}</span>
+      </> : image}
+    </button>
+    {previewOpen && <XrayPhotoPreview src={src} alt={alt} onClose={() => setPreviewOpen(false)} />}
+  </>;
   return (
-    <a className="awb-scan-image" href={src} target="_blank" rel="noopener noreferrer">
-      <img src={src} alt={alt} title="Lihat ukuran penuh"
-        onError={() => setSourceIndex(sourceIndex + 1)} />
+    <a className="awb-scan-image" href={src} target="_blank" rel="noopener noreferrer" title="Lihat ukuran penuh">
+      {image}
     </a>
   );
 }
@@ -55,8 +90,22 @@ const CAS_MANIFEST_FIELDS = [
   ]],
 ];
 
-export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOnly = false }) {
+export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOnly = false, canRescan = false, rescanDetail = false }) {
+  const [rescanTarget, setRescanTarget] = useState(null);
   const [data, setData] = useState(null);
+  const awbId = id;
+  const rescanRequest = rescanFromAwb(data);
+  const saveRescan = async (details) => {
+    const response = await fetch(`/api/awb/${rescanTarget.id}/rescan`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(details),
+    });
+    const updated = await response.json();
+    if (!response.ok) throw new Error(typeof updated.detail === "string" ? updated.detail : "Pengajuan rescan gagal.");
+    const apply = (item) => item?.id === updated.id ? { ...item, ...updated } : item;
+    setData(apply);
+    setGroupItems((items) => items.map(apply));
+    window.dispatchEvent(new Event(RESCAN_REQUESTS_CHANGED));
+  };
   const [notFound, setNotFound] = useState(false);
   const [audit, setAudit] = useState([]);
   const [manifest, setManifest] = useState(null);
@@ -73,9 +122,10 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
   const [groupItems, setGroupItems] = useState([]);
   const [syncItems, setSyncItems] = useState({});
   const [syncEnabled, setSyncEnabled] = useState(null);
-  const grouped = useAwbDisplayStore((state) => state.grouped);
+  const groupByHawb = useAwbDisplayStore((state) => state.grouped);
+  const grouped = groupByHawb && !rescanDetail;
 
-  const displayedItems = data && !notFound && !error && String(data.id) === String(id)
+  const displayedItems = data && !notFound && !error && String(data.id) === String(awbId)
     ? (grouped && groupItems.length ? groupItems.map((item) => String(item.id) === String(data.id) ? data : item) : [data]) : [];
   const refsKey = JSON.stringify(photoRefs(displayedItems));
 
@@ -111,7 +161,7 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
 
   const load = async () => {
     try {
-      const d = await api(`/awb/${id}`);
+      const d = await api(`/awb/${awbId}`);
       setData(d);
       setNotFound(false);
       setError(false);
@@ -122,26 +172,35 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
     }
   };
 
-  useEffect(() => { load(); }, [id]);
+  useEffect(() => { load(); }, [awbId]);
   useEffect(() => {
     let active = true;
     setManifest(null);
-    api(`/awb/${id}/manifest`, { cache: "no-store" }).then((result) => { if (active) setManifest(result); })
+    api(`/awb/${awbId}/manifest`, { cache: "no-store" }).then((result) => { if (active) setManifest(result); })
       .catch(() => { if (active) setManifest({ status: "unavailable" }); });
     return () => { active = false; };
-  }, [id, warehouse, manifestAttempt]);
+  }, [awbId, warehouse, manifestAttempt]);
 
   useEffect(() => {
     let active = true;
     setGroupItems([]);
     if (!grouped || !data?.awb_number || String(data.id) !== String(id)) return () => { active = false; };
-    api("/awb").then((result) => {
+    api("/awb").then(async (result) => {
       if (!active) return;
       const hawb = data.hawb_number?.trim();
       const members = hawb ? result.items.filter((item) =>
         item.awb_number?.trim() === data.awb_number.trim() && item.hawb_number?.trim() === hawb,
       ).sort((x, y) => (x.part ?? Infinity) - (y.part ?? Infinity) || x.id - y.id) : [data];
-      setGroupItems(members.length ? members : [data]);
+      const details = await Promise.all(members.map(async (item) => {
+        if (String(item.id) === String(data.id) || !item.rescan) return item;
+        try {
+          const detail = await api(`/awb/${item.id}`);
+          return { ...item, rescan_archive: detail.rescan_archive };
+        } catch {
+          return item;
+        }
+      }));
+      if (active) setGroupItems(details.length ? details : [data]);
     }).catch(() => { if (active) setGroupItems([data]); });
     return () => { active = false; };
   }, [id, data?.id, data?.awb_number, data?.hawb_number, grouped]);
@@ -153,11 +212,11 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
     onBack();
   };
 
-  if (notFound) {
+  if (notFound || (rescanDetail && data && !rescanRequest)) {
     return (
       <div className="panel">
-        <p className="muted">AWB tidak ditemukan.</p>
-        <button className="btn-ghost mt-3" onClick={onBack}>← Kembali ke Queue AWB</button>
+        <p className="muted">{rescanDetail ? "Pengajuan rescan tidak ditemukan." : "AWB tidak ditemukan."}</p>
+        <button className="btn-ghost mt-3" onClick={onBack}>← Kembali</button>
       </div>
     );
   }
@@ -171,11 +230,9 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
         <div className="awb-shipment-heading">
           <span className="muted text-xs">HAWB</span>
           <h2 className="awb-detail-title">{data.hawb_number || data.awb_number}</h2>
-          <p className="muted text-sm">MAWB <strong>{data.awb_number}</strong>
-            {manifest?.data?.nomor_aju && <> · Nomor AJU <strong>{manifest.data.nomor_aju}</strong></>}
-          </p>
+          <p className="muted text-sm">MAWB <strong>{data.awb_number}</strong></p>
         </div>
-        {!readOnly && (data.status !== "PAIRED" ? (
+        {!readOnly && !rescanDetail && (data.status !== "PAIRED" ? (
           <button className="awb-delete" onClick={async () => { await del(`/awb/${id}`); onChanged?.(); onBack(); }}>
             Hapus AWB
           </button>
@@ -186,35 +243,52 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
         ))}
       </div>
 
+      {rescanRequest && <RescanInfo item={rescanRequest} />}
       <section className="awb-scan-panel" aria-labelledby="awb-captures-title">
         <div className="awb-detail-section-title">
           <h3 id="awb-captures-title">Hasil pemindaian</h3>
           <span className="awb-capture-summary">
-            <strong>{displayedItems.filter((item) => item.parcel?.crop_ref && item.parcel?.crop_ref_side).length} / {displayedItems.length}</strong> bagian dengan dua foto X-ray
+            <strong>{displayedItems.filter((item) => item.status !== "REWAITING" && item.parcel?.crop_ref && item.parcel?.crop_ref_side).length} / {displayedItems.length}</strong> bagian dengan dua foto X-ray
           </span>
         </div>
         {displayedItems.map((item) => {
-          const parcel = item.parcel;
+          const rewaiting = item.status === "REWAITING";
+          const parcel = rewaiting ? null : item.parcel;
+          const previous = rewaiting ? item.parcel : null;
+          const archive = item.rescan_archive?.length ? item.rescan_archive
+            : (previous?.crop_ref || previous?.crop_ref_side)
+              ? [{ ...previous, captured_at: previous.created_at }] : [];
           const status = item.status === "PAIRED" ? "COMPLETE" : item.status;
+          const rescan = rescanFromAwb(item);
+          const rescanBadge = rescan && RESCAN_STATUSES[rescan.status];
           return (
             <article className="awb-capture-card" key={item.id} aria-labelledby={`awb-capture-${item.id}`}>
               <header className="awb-detail-section-title awb-capture-heading">
                 <h4 id={`awb-capture-${item.id}`}>Part {item.part ?? "—"} / {item.total ?? "—"}</h4>
-                <StatusBadge status={status} />
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {rescanBadge ? <Badge tone={rescanBadge[1]}>{rescanBadge[0]}</Badge> : <StatusBadge status={status} />}
+                  {canRescan && !rescanDetail && item.status === "PAIRED" && (parcel?.crop_ref || parcel?.crop_ref_side) &&
+                      <button type="button" className="btn-ghost awb-rescan-button" aria-haspopup="dialog"
+                        aria-label={`Rescan koli ${item.part ?? item.id}`}
+                        onClick={() => setRescanTarget(item)}>Rescan</button>}
+                </div>
               </header>
+              {rescan && !rescanDetail && <p className="muted mt-3 whitespace-pre-wrap break-words text-xs" role="status">
+                {rescan.reason} · Prioritas {rescan.priority}{rescan.notes && <> · {rescan.notes}</>}
+              </p>}
               <div className="awb-detail-grid awb-capture-grid">
                 <div className="awb-scans">
                   <div className="awb-scan">
                     <h5 className="awb-scan-label">Tampak Atas</h5>
                     {parcel?.crop_ref ? (
-                      <PhotoImage key={parcel.crop_ref} reference={parcel.crop_ref} alt={`X-ray tampak atas ${item.hawb_number ?? item.id}`} />
+                      <PhotoImage key={parcel.crop_ref} reference={parcel.crop_ref} alt={`X-ray tampak atas ${item.hawb_number ?? item.id}`} zoomable />
                     ) : <div className="awb-scan-empty">Belum ada foto tampak atas</div>}
                     {parcel?.crop_ref && <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={parcel.crop_ref} />}
                   </div>
                   <div className="awb-scan">
                     <h5 className="awb-scan-label">Tampak Samping</h5>
                     {parcel?.crop_ref_side ? (
-                      <PhotoImage key={parcel.crop_ref_side} reference={parcel.crop_ref_side} alt={`X-ray tampak samping ${item.hawb_number ?? item.id}`} />
+                      <PhotoImage key={parcel.crop_ref_side} reference={parcel.crop_ref_side} alt={`X-ray tampak samping ${item.hawb_number ?? item.id}`} zoomable />
                     ) : <div className="awb-scan-empty">Belum ada foto tampak samping</div>}
                     {parcel?.crop_ref_side && <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={parcel.crop_ref_side} />}
                   </div>
@@ -243,12 +317,33 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                     <PhotoImage key={item.label_photo_ref} reference={item.label_photo_ref} alt={`Foto label hasil scan QR ${item.hawb_number ?? item.id}`} />
                     <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={item.label_photo_ref} />
                   </details>}
+                  {archive.length > 0 && (
+                    <details className="awb-capture-disclosure">
+                      <summary>Arsip Foto X-ray ({archive.length})</summary>
+                      {archive.map((entry) => (
+                        <div key={entry.queued_at ?? entry.id} className="mt-2 space-y-1">
+                          {(entry.captured_at || entry.queued_at) && <p className="muted text-xs">
+                            {formatTableDateTime(Date.parse(entry.captured_at ?? entry.queued_at))} WIB
+                          </p>}
+                          <div className="grid grid-cols-2 gap-2">
+                            {[["Tampak Atas", entry.crop_ref], ["Tampak Samping", entry.crop_ref_side]].map(([label, ref]) => (
+                              <div key={label} className="min-w-0">
+                                {ref && <PhotoImage reference={ref} alt={label} zoomable compact />}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </details>
+                  )}
                 </section>
               </div>
             </article>
           );
         })}
       </section>
+      {canRescan && rescanTarget && displayedItems.some((item) => item.id === rescanTarget.id) &&
+        <RescanDialog item={rescanTarget} onSubmit={saveRescan} onClose={() => setRescanTarget(null)} />}
 
       <section className="panel manifest-panel">
         <div className="manifest-heading"><div><span className="awb-eyebrow">DATA PENGIRIMAN</span><h3>Manifest</h3><p>Informasi berdasarkan MAWB dan HAWB.</p></div><span className="manifest-reference">{data.awb_number} <span>/</span> {data.hawb_number ?? "—"}</span></div>

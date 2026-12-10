@@ -1,5 +1,5 @@
 import { BoxIcon, ClearanceIcon, DailyReportIcon, PrinterIcon, QueueIcon, SettingsIcon, TableIcon, VideoIcon } from "./icons";
-import { excelImportDetailId, excelImportPaths } from "./routes";
+import { awbRescanDetailId, excelImportDetailId, excelImportPaths } from "./routes";
 
 const TABS = [
   { path: "/dashboard", roles: ["operator", "bc"], label: "Dashboard", icon: <BoxIcon /> },
@@ -42,5 +42,5 @@ export function canOpenMenu(path, menus) {
   return menus.some((menu) => menu.path === path ||
     (menu.path === "/labels" && path === "/labels/guide") ||
     (excelImportPaths.includes(menu.path) && path.startsWith(`${menu.path}/detail/`) && excelImportDetailId(path) !== null) ||
-    (menu.path === "/awb" && /^\/awb\/\d+$/.test(path)));
+    (menu.path === "/awb" && (/^\/awb\/\d+$/.test(path) || path === "/awb/rescan" || awbRescanDetailId(path) !== null)));
 }

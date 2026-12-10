@@ -115,7 +115,14 @@ class DedupService:
         sim = top.similarity if top else None
         cfg = self._settings.dedup
 
-        if sim is not None and sim >= cfg.t_high:
+        rescan_awb_id = None
+        if top is not None and sim is not None and sim >= cfg.t_low and top.record.awb_id is not None:
+            waiting = await self._store.list_awbs("WAITING")
+            head = next((item for item in waiting if item.batch_id in (None, batch_id)), None)
+            if head and head.status == "REWAITING" and head.id == top.record.awb_id and head.parcel_id == top.record.id:
+                rescan_awb_id = head.id
+
+        if rescan_awb_id is None and sim is not None and sim >= cfg.t_high:
             return await self._mark_duplicate(
                 batch_id=batch_id,
                 track_id=track_id,
@@ -127,7 +134,7 @@ class DedupService:
                 sim=sim,
                 duplicate_of=top.record.id,
             )
-        if sim is not None and sim >= cfg.t_low:
+        if rescan_awb_id is None and sim is not None and sim >= cfg.t_low:
             return await self._review(
                 batch_id,
                 track_id,
@@ -154,6 +161,7 @@ class DedupService:
                 crop_ref=crop_ref,
                 sim_score=sim,
                 require_awb=self._settings.awb.require_for_new,
+                **({"rescan_awb_id": rescan_awb_id} if rescan_awb_id is not None else {}),
                 **({"crop_ref_side": crop_ref_side} if crop_ref_side is not None else {}),
             )
         except Exception as exc:  # noqa: BLE001

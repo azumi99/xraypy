@@ -2,7 +2,7 @@ import { StatusBadge } from "./Badge";
 import { formatTableDateTime } from "../tableDates";
 import TableFilterForm from "./TableFilterForm";
 import PaginatedTable from "./PaginatedTable";
-import AwbPieceCells, { AWB_PAGE_SIZES, AWB_PIECE_COLUMNS, captureTimestamp } from "./AwbPieceCells";
+import AwbPieceCells, { AWB_PAGE_SIZES, CEISA_TIME_COLUMN, awbPieceColumns, captureTimestamp } from "./AwbPieceCells";
 import { useCallback, useEffect, useRef, useState } from "react";
 import api, { del } from "../api";
 import { TrashIcon } from "../icons";
@@ -13,8 +13,6 @@ import { groupManifestRequests } from "../manifestRequests";
 import { ceisaResponseTimestamp, formatCeisaResponse } from "../ceisaResponse";
 
 const EMPTY_ITEMS = [];
-const CEISA_TIME_COLUMN = "Waktu Response CEISA";
-const PIECE_COLUMNS = AWB_PIECE_COLUMNS.flatMap((label) => label === "Clearance Type" ? [label, "Kode PJT"] : [label]);
 const FILTER_FIELDS = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", "Clearance Type"], ["flight", "Flight"], ["status_ceisa", "Status CEISA"]];
 const CAS_FILTER_FIELDS = [...FILTER_FIELDS, ["bc11", "BC11"]];
 const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", bc11: "", status_ceisa: "", from: "", to: "" };
@@ -43,6 +41,8 @@ function captureFilterBound(value, end = false) {
 
 export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, warehouse, readOnly = false }) {
   const showBc11 = warehouse === "cas";
+  const pieceColumns = awbPieceColumns(warehouse);
+  if (!readOnly) pieceColumns.splice(-1, 0, "Aksi");
   const filterFields = showBc11 ? CAS_FILTER_FIELDS : FILTER_FIELDS;
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
@@ -287,7 +287,7 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
         groupCount={grouped ? result?.data.row_count ?? 0 : undefined}>
         <thead>
           {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>{showBc11 ? "BC11" : "Nomor AJU"}</th><th>Clearance Type</th><th>Kode PJT</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
-          <tr>{PIECE_COLUMNS.map((label) => <th key={label}>{showBc11 && label === "Nomor AJU" ? "BC11" : label}</th>)}{!readOnly && <th>Aksi</th>}<th>{CEISA_TIME_COLUMN}</th></tr>}
+          <tr>{pieceColumns.map((label) => <th key={label}>{label}</th>)}</tr>}
         </thead>
         <tbody>
           {grouped ? pageItems.map((group, i) => <tr key={group.items[0].id} className="cursor-pointer" onClick={() => onOpenDetail?.(group.items[0].id)}>
@@ -315,24 +315,24 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
             const title = canDelete ? "Hapus permanen" : "Hapus permanen (force — paket terkait jadi tanpa AWB, tercatat di audit)";
             return (
               <tr key={a.id} className="cursor-pointer" onClick={() => onOpenDetail?.(a.id)}>
-                <AwbPieceCells item={a} manifest={manifests[a.id]} warehouse={warehouse} showBc11={showBc11} showPjt
-                  number={(page - 1) * pageSize + i + 1} onOpen={() => onOpenDetail?.(a.id)} />
-                {!readOnly && <td>
-                  <button
-                    className="awb-row-delete"
-                    title={title}
-                    aria-label={`Hapus AWB ${a.awb_number}`}
-                    onClick={(e) => { e.stopPropagation(); remove(a.id); }}
-                  >
-                    <TrashIcon /> Hapus
-                  </button>
-                </td>}
-                <td>{ceisaResponseTimestamp(a) || "—"}</td>
+                <AwbPieceCells item={a} manifest={manifests[a.id]} warehouse={warehouse}
+                  number={(page - 1) * pageSize + i + 1} onOpen={() => onOpenDetail?.(a.id)}>
+                  {!readOnly && <td>
+                    <button
+                      className="awb-row-delete"
+                      title={title}
+                      aria-label={`Hapus AWB ${a.awb_number}`}
+                      onClick={(e) => { e.stopPropagation(); remove(a.id); }}
+                    >
+                      <TrashIcon /> Hapus
+                    </button>
+                  </td>}
+                </AwbPieceCells>
               </tr>
             );
           })}
           {pageItems.length === 0 && (
-            <tr><td colSpan={PIECE_COLUMNS.length + (grouped || readOnly ? 1 : 2)} className="muted text-center !py-10">{loading ? "Memuat daftar AWB…" : error ? "Daftar belum tersedia." : "Tidak ada data AWB yang cocok."}</td></tr>
+            <tr><td colSpan={grouped ? awbPieceColumns(warehouse).length : pieceColumns.length} className="muted text-center !py-10">{loading ? "Memuat daftar AWB…" : error ? "Daftar belum tersedia." : "Tidak ada data AWB yang cocok."}</td></tr>
           )}
         </tbody>
       </PaginatedTable>

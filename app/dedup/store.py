@@ -75,7 +75,7 @@ class AwbRecord:
     id: int
     awb_number: str
     batch_id: str | None
-    status: str  # WAITING | PAIRED | CANCELLED
+    status: str  # WAITING | PAIRED | CANCELLED | RESCAN | REWAITING
     parcel_id: int | None
     created_at: datetime | None = None
     hawb_number: str | None = None
@@ -85,6 +85,12 @@ class AwbRecord:
     timecreated: datetime | str | None = None
     status_ceisa: str = "queued"
     ceisa_response: str | None = None
+    rescan_reason: str | None = None
+    rescan_priority: str | None = None
+    rescan_notes: str | None = None
+    rescan_requested_by: str | None = None
+    rescan_requested_at: datetime | str | None = None
+    rescan_queued_at: datetime | str | None = None
 
 
 @dataclass(slots=True)
@@ -196,6 +202,7 @@ class IdentityStore(ABC):
         sim_score: float | None,
         require_awb: bool,
         crop_ref_side: str | None = None,
+        rescan_awb_id: int | None = None,
     ) -> tuple[IdentityRecord, AwbRecord | None]:
         """Atomically: lock batch -> next idx -> insert NEW -> pair next WAITING AWB."""
 
@@ -267,7 +274,13 @@ class IdentityStore(ABC):
     ) -> AwbRecord: ...
 
     @abstractmethod
-    async def list_awbs(self, status: str | None = None) -> list[AwbRecord]: ...
+    async def list_awbs(self, status: str | tuple[str, ...] | None = None) -> list[AwbRecord]: ...
+
+    @abstractmethod
+    async def list_rescan_notifications(self, email: str): ...
+
+    @abstractmethod
+    async def mark_rescan_notification_read(self, awb_id: int, email: str) -> None: ...
 
     @abstractmethod
     async def recent_awbs(self, limit: int, *, grouped: bool = False) -> list[AwbRecord]: ...

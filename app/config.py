@@ -238,6 +238,13 @@ class Settings(BaseSettings):
     admin_email: str | None = None
     admin_password: str | None = None
     bootstrap_password: str | None = None
+    fcm_enabled: bool = False
+    fcm_project: str = "xray-cas-bgd"
+    fcm_credentials_file: Path | None = None
+    fcm_web_api_key: str = ""
+    fcm_web_sender_id: str = ""
+    fcm_web_app_id: str = ""
+    fcm_web_vapid_key: str = ""
     photo_sync_enabled: bool = False
     photo_obs_endpoint: str = ""
     photo_obs_bucket: str = ""

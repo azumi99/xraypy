@@ -1,11 +1,15 @@
 import { StatusBadge } from "./Badge";
 import { formatTableDateTime } from "../tableDates";
-import { formatCeisaResponse } from "../ceisaResponse";
+import { ceisaResponseTimestamp, formatCeisaResponse } from "../ceisaResponse";
 
-export const AWB_PIECE_COLUMNS = [
-  "#", "MAWB", "HAWB", "Nomor AJU", "Pieces", "Clearance Type", "Origin", "Destination",
-  "Status", "Waktu X-ray (WIB)", "STATUS CEISA", "CEISA Response",
-];
+export const CEISA_TIME_COLUMN = "Waktu Response CEISA";
+export function awbPieceColumns(warehouse) {
+  return [
+    "#", "MAWB", "HAWB", warehouse === "cas" ? "BC11" : "Nomor AJU", "Pieces", "Clearance Type",
+    "Kode PJT", "Origin", "Destination", "Status", "Waktu X-ray (WIB)", "STATUS CEISA",
+    "CEISA Response", CEISA_TIME_COLUMN,
+  ];
+}
 export const AWB_PAGE_SIZES = [10, 25, 50];
 
 export function captureTimestamp(item) {
@@ -13,9 +17,9 @@ export function captureTimestamp(item) {
   return parcel?.crop_ref || parcel?.crop_ref_side ? Date.parse(parcel.created_at) : NaN;
 }
 
-export default function AwbPieceCells({ item, manifest, warehouse, number, onOpen, fallbackNomorAju, showBc11 = false, showPjt = false }) {
+export default function AwbPieceCells({ item, manifest, warehouse, number, onOpen, fallbackNomorAju, children }) {
   const captured = captureTimestamp(item);
-  const documentNumber = showBc11 ? item.bc11 : manifest?.data?.nomor_aju || fallbackNomorAju;
+  const documentNumber = warehouse === "cas" ? item.bc11 : manifest?.data?.nomor_aju || fallbackNomorAju;
   return <>
     <td className="muted">{number}</td>
     <td><button type="button" className="awb-number" onClick={(event) => {
@@ -26,12 +30,14 @@ export default function AwbPieceCells({ item, manifest, warehouse, number, onOpe
     <td>{documentNumber || "—"}</td>
     <td>{item.part != null ? `${item.part} / ${item.total ?? "—"}` : "—"}</td>
     <td>{item.clearance_types?.join(", ") || "—"}</td>
-    {showPjt && <td>{item.pjt_code || "—"}</td>}
+    <td>{item.pjt_code || "—"}</td>
     <td title={manifest?.status === "unavailable" ? "Manifest tidak tersedia" : undefined}>{manifest ? (manifest.data?.origin ?? "—") : "…"}</td>
     <td>{warehouse === "bgd" ? "IDCGK" : manifest ? manifest.data?.destination || "—" : "…"}</td>
     <td>{item.status ? <StatusBadge status={item.status}>{item.status === "PAIRED" ? "COMPLETE" : item.status}</StatusBadge> : "—"}</td>
     <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
     <td>{item.status ? <StatusBadge status={(item.status_ceisa ?? "queued").toUpperCase()} /> : "—"}</td>
     <td>{formatCeisaResponse(item) || "—"}</td>
+    {children}
+    <td>{ceisaResponseTimestamp(item) || "—"}</td>
   </>;
 }

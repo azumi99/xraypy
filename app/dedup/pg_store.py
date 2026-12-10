@@ -263,8 +263,7 @@ class PgVectorStore(IdentityStore):
     async def photo_recovery_metadata(self, ref: str):
         rows = await self._run(
             "SELECT i.id AS identity_id, i.crop_ref, i.crop_ref_side, i.awb_id, "
-            "a.id, a.awb_number, a.batch_id, a.status, a.parcel_id, a.created_at, "
-            "a.hawb_number, a.part, a.total, a.label_photo_ref, a.timecreated, a.status_ceisa, a.ceisa_response "
+            "a.* "
             "FROM cv.parcel_identity i LEFT JOIN cv.awb a ON a.id=i.awb_id "
             "WHERE i.crop_ref=$1 OR i.crop_ref_side=$1", ref)
         if len(rows) != 1:
@@ -531,6 +530,7 @@ class PgVectorStore(IdentityStore):
         sim_score: float | None,
         require_awb: bool,
         crop_ref_side: str | None = None,
+        rescan_awb_id: int | None = None,
     ) -> tuple[IdentityRecord, AwbRecord | None]:
         assert self._pool is not None
         async with self._pool.acquire() as conn:
@@ -571,8 +571,8 @@ class PgVectorStore(IdentityStore):
                     embedding,
                     crop_ref_side,
                 )
-                awb = await self._pair_next_awb_conn(conn, row["id"], batch_id)
-                if require_awb and awb is None:
+                awb = await self._pair_next_awb_conn(conn, row["id"], batch_id, rescan_awb_id)
+                if (require_awb or rescan_awb_id is not None) and awb is None:
                     raise AwbRequiredError("no WAITING AWB available for NEW parcel")
                 rec = await self._get_in_conn(conn, row["id"])
                 return rec, awb
@@ -584,24 +584,29 @@ class PgVectorStore(IdentityStore):
 
     @staticmethod
     async def _pair_next_awb_conn(
-        conn: asyncpg.Connection, parcel_id: int, batch_id: str
+        conn: asyncpg.Connection, parcel_id: int, batch_id: str, rescan_awb_id: int | None = None,
     ) -> AwbRecord | None:
         row = await conn.fetchrow(
             """
-            UPDATE cv.awb SET status='PAIRED', parcel_id=$1, paired_at=now()
+            UPDATE cv.awb SET status='PAIRED', parcel_id=$1, paired_at=now(),
+                status_ceisa=CASE WHEN status='REWAITING' THEN 'queued' ELSE status_ceisa END,
+                ceisa_response=CASE WHEN status='REWAITING' THEN NULL ELSE ceisa_response END
             WHERE id = (
                 SELECT id FROM cv.awb
-                WHERE status='WAITING' AND (batch_id IS NULL OR batch_id=$2)
-                ORDER BY created_at, id
+                WHERE status IN ('WAITING', 'REWAITING') AND (batch_id IS NULL OR batch_id=$2)
+                ORDER BY COALESCE(rescan_queued_at, created_at), id
                 LIMIT 1
                 FOR UPDATE
-            )
+            ) AND ($3::bigint IS NULL OR (id=$3 AND status='REWAITING'))
             RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response
             """,
             parcel_id,
             batch_id,
+            rescan_awb_id,
         )
         if row is not None:
+            await conn.execute("UPDATE cv.parcel_identity SET awb_id=NULL WHERE awb_id=$1 AND id<>$2",
+                               row["id"], parcel_id)
             await conn.execute("UPDATE cv.parcel_identity SET awb_id=$2 WHERE id=$1", parcel_id, row["id"])
         return _map_awb(row) if row else None
 
@@ -755,17 +760,71 @@ class PgVectorStore(IdentityStore):
         )
         return _map_awb(row)
 
-    async def list_awbs(self, status: str | None = None) -> list[AwbRecord]:
-        if status:
+    async def list_awbs(self, status: str | tuple[str, ...] | None = None) -> list[AwbRecord]:
+        if status == "WAITING":
             rows = await self._run(
-                "SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response FROM cv.awb WHERE status=$1 ORDER BY created_at, id",
-                status,
+                """SELECT * FROM cv.awb WHERE status IN ('WAITING', 'REWAITING')
+                   ORDER BY COALESCE(rescan_queued_at, created_at), id"""
             )
+        elif isinstance(status, tuple):
+            rows = await self._run("SELECT * FROM cv.awb WHERE status=ANY($1::text[])", status)
+        elif status:
+            rows = await self._run("SELECT * FROM cv.awb WHERE status=$1 ORDER BY created_at, id", status)
         else:
-            rows = await self._run(
-                "SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response FROM cv.awb ORDER BY created_at"
-            )
-        return [_map_awb(r) for r in rows]
+            rows = await self._run("SELECT * FROM cv.awb ORDER BY created_at")
+        return [_map_awb(row) for row in rows]
+
+    async def list_rescan_notifications(self, email):
+        rows = await self._run(
+            """SELECT n.id AS notification_id, r.read_at,
+                       COUNT(*) FILTER (WHERE r.read_at IS NULL) OVER () AS unread_count, a.*
+                       FROM cv.notification n
+                       LEFT JOIN cv.notification_read r ON r.notification_id=n.id AND r.email=$2
+               JOIN cv.awb a ON a.id=n.awb_id AND a.rescan_requested_at=n.created_at
+               WHERE n.warehouse=$1 AND n.kind='awb.rescan_requested'
+                 AND a.status IN ('RESCAN', 'REWAITING')
+               ORDER BY n.id DESC LIMIT 50""", current_warehouse(), email,
+        )
+        return (rows[0]["unread_count"] if rows else 0,
+                [(row["notification_id"], row["read_at"], _map_awb(row)) for row in rows])
+
+    async def mark_rescan_notification_read(self, awb_id, email):
+        await self._run(
+            """INSERT INTO cv.notification_read (notification_id, email)
+               SELECT n.id, $3 FROM cv.notification n
+               JOIN cv.awb a ON a.id=n.awb_id AND a.rescan_requested_at=n.created_at
+               WHERE n.warehouse=$1 AND n.awb_id=$2 AND n.kind='awb.rescan_requested'
+                 AND a.status IN ('RESCAN', 'REWAITING')
+               ON CONFLICT DO NOTHING""", current_warehouse(), awb_id, email,
+        )
+
+    async def request_awb_rescan(self, awb_id, reason, priority, notes, requested_by):
+        row = await self._runrow(
+            """UPDATE cv.awb AS a SET status='RESCAN', rescan_reason=$2, rescan_priority=$3,
+                      rescan_notes=$4, rescan_requested_by=$5, rescan_requested_at=now(), rescan_queued_at=NULL
+               WHERE id=$1 AND status='PAIRED' AND EXISTS (
+                   SELECT 1 FROM cv.parcel_identity p WHERE p.id=a.parcel_id
+                   AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)
+               ) RETURNING *""",
+            awb_id, reason, priority, notes, requested_by,
+        )
+        return _map_awb(row) if row is not None else None
+
+    async def list_awb_rescan_archive(self, awb_id):
+        rows = await self._run(
+            """SELECT queued_at, captured_at, crop_ref, crop_ref_side FROM cv.awb_rescan_archive
+               WHERE warehouse=$1 AND awb_id=$2 ORDER BY queued_at DESC""",
+            current_warehouse(), awb_id,
+        )
+        return [dict(row) for row in rows]
+
+    async def queue_awb_rescan(self, awb_id, requested_at):
+        row = await self._runrow(
+            """UPDATE cv.awb SET status='REWAITING', rescan_queued_at=now(), batch_id=NULL
+               WHERE id=$1 AND status='RESCAN' AND rescan_requested_at=$2 RETURNING *""",
+            awb_id, requested_at,
+        )
+        return _map_awb(row) if row is not None else None
 
     async def daily_xray_captures(self, start, end):
         return await self._run(
@@ -802,8 +861,7 @@ class PgVectorStore(IdentityStore):
 
     async def get_awb(self, awb_id: int) -> AwbRecord | None:
         row = await self._runrow(
-            """SELECT id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total,
-                      label_photo_ref, timecreated, status_ceisa, ceisa_response FROM cv.awb WHERE id=$1""",
+            "SELECT * FROM cv.awb WHERE id=$1",
             awb_id,
         )
         return _map_awb(row) if row is not None else None
@@ -820,10 +878,10 @@ class PgVectorStore(IdentityStore):
         async with self._pool.acquire() as conn:
             conn = _WarehouseConnection(conn)
             async with conn.transaction():
-                awb = await conn.fetchrow("SELECT awb_number, status FROM cv.awb WHERE id=$1", awb_id)
+                awb = await conn.fetchrow("SELECT awb_number, parcel_id FROM cv.awb WHERE id=$1 FOR UPDATE", awb_id)
                 if awb is None:
                     return False
-                if awb["status"] == "PAIRED":
+                if awb["parcel_id"] is not None:
                     if not force:
                         return False
                     unlinked = await conn.fetch(
@@ -862,4 +920,10 @@ def _map_awb(row) -> AwbRecord:
         timecreated=row.get("timecreated"),
         status_ceisa=row.get("status_ceisa", "queued"),
         ceisa_response=row.get("ceisa_response"),
+        rescan_queued_at=row.get("rescan_queued_at"),
+        rescan_requested_at=row.get("rescan_requested_at"),
+        rescan_requested_by=row.get("rescan_requested_by"),
+        rescan_notes=row.get("rescan_notes"),
+        rescan_priority=row.get("rescan_priority"),
+        rescan_reason=row.get("rescan_reason"),
     )

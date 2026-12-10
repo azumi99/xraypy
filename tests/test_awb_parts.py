@@ -230,10 +230,10 @@ async def test_postgres_insert_list_and_label_sql(settings, monkeypatch, site):
     insert, listing, filtered, lookup = [call.args for call in conn.fetch.call_args_list]
     assert f"INSERT INTO cv.awb_{site}" in insert[0]
     assert insert[1:] == ("MASTER", None, "HOUSE", 2, 5, False)
-    assert "timecreated" in insert[0] and "timecreated" in listing[0] and "timecreated" in filtered[0]
+    assert "timecreated" in insert[0]
     assert "hawb_number, part, total" in insert[0].split("RETURNING")[1]
-    assert f"FROM cv.awb_{site}" in listing[0] and "part, total" in listing[0]
-    assert "part, total" in filtered[0] and filtered[1:] == ("WAITING",)
+    assert f"SELECT * FROM cv.awb_{site}" in listing[0]
+    assert "status IN ('WAITING', 'REWAITING')" in filtered[0]
     assert f"FROM cv.label_print_{site} WHERE hawb=$1" in lookup[0]
     assert lookup[1:] == ("HOUSE",)
 

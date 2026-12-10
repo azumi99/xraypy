@@ -40,6 +40,7 @@ class AwbBody(BaseModel):
     part: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     total: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     proof_token: str | None = Field(default=None, max_length=4096)
+    rescan: bool = False
 
     @model_validator(mode="after")
     def validate_input(self):
@@ -76,6 +77,8 @@ class AwbBody(BaseModel):
             raise ValueError("hawb_number must not be blank")
         if self.proof_token is not None and self.qr_code is None:
             raise ValueError("proof_token requires a QR payload")
+        if self.rescan and (self.qr_code is None or self.proof_token is None):
+            raise ValueError("rescan requires a verified QR payload")
         return self
 
 
@@ -86,6 +89,40 @@ class QrCheckBody(BaseModel):
     def validate_qr(self):
         AwbBody(qr_code=self.qr_code)
         return self
+
+
+class RescanBody(BaseModel):
+    reason: Literal["Objek tertutup", "Citra kabur", "Anomali lainnya", "Tertukar"]
+    priority: Literal["Normal", "Tinggi", "Mendesak"]
+    notes: str = Field(default="", max_length=500)
+
+
+@router.get("/rescans")
+async def list_rescans(request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
+    items = await request.app.state.store.list_awbs(("RESCAN", "REWAITING"))
+    items.sort(key=lambda entry: (_rescan_time(entry), entry.id), reverse=True)
+    return {"items": [_dump(item) for item in items]}
+
+
+@router.post("/{awb_id}/rescan")
+async def request_rescan(
+    awb_id: int, body: RescanBody, request: Request, _: None = Depends(require_operator),
+) -> dict[str, Any]:
+    store = request.app.state.store
+    if await store.get_awb(awb_id) is None:
+        raise HTTPException(404, "AWB tidak ditemukan.")
+    item = await store.request_awb_rescan(
+        awb_id, body.reason, body.priority, body.notes.strip(), identity(request)["email"],
+    )
+    if item is None:
+        raise HTTPException(409, "Koli harus berstatus Complete dan memiliki foto X-ray untuk mengajukan Rescan.")
+    await live_resources(request.app).bus.publish("awb.rescan_requested", {"id": item.id})
+    return _dump(item)
+
+
+def _rescan_time(item) -> str:
+    value = item.rescan_requested_at
+    return value.isoformat() if hasattr(value, "isoformat") else value or ""
 
 
 async def _dump_detail(request: Request, a) -> dict[str, Any]:
@@ -154,13 +191,16 @@ async def check_qr(body: QrCheckBody, request: Request, _: None = Depends(requir
     parsed = AwbBody(qr_code=body.qr_code)
     mawb, match, source = await _resolve_qr(parsed, request)
     now = int(time.time())
+    rescan_status = match.status.lower() if match and match.status in ("RESCAN", "REWAITING") else None
+    rescan_claim = {"rescan_id": match.id, "rescan_at": _rescan_time(match)} if rescan_status == "rescan" else {}
     proof = jwt.encode({"purpose": "awb-qr-proof", "sub": user["email"],
                         "warehouse": current_warehouse(), "qr": parsed.qr_code,
-                        "mawb": mawb, "iat": now, "exp": now + 300},
+                        "mawb": mawb, "iat": now, "exp": now + 300, **rescan_claim},
                        request.app.state.settings.jwt_secret, algorithm="HS256")
     return {"existing": match is not None, "mawb": mawb, "hawb_number": parsed.hawb_number,
             "part": parsed.part, "total": parsed.total, "proof_token": proof, "source": source,
-            "awb": await _dump_detail(request, match) if match else None}
+            "awb": await _dump_detail(request, match) if match else None,
+            **({"rescan_status": rescan_status} if rescan_status else {})}
 
 
 @router.post("")
@@ -189,6 +229,17 @@ async def insert_awb(body: AwbBody, request: Request, _: None = Depends(require_
                 match = await _find_qr_match(body, request, mawb)
             else:
                 mawb, match, _ = await _resolve_qr(body, request)
+            if body.rescan:
+                if (not match or claims.get("rescan_id") != match.id
+                        or claims.get("rescan_at") != _rescan_time(match)):
+                    raise HTTPException(409, "Koli ini belum ditandai Rescan atau permintaannya sudah berubah.")
+                if match.status == "REWAITING":
+                    return {**await _dump_detail(request, match), "existing": True}
+                queued = await request.app.state.store.queue_awb_rescan(match.id, match.rescan_requested_at)
+                if queued is None:
+                    raise HTTPException(409, "Status rescan sudah berubah. Pindai ulang label.")
+                await live_resources(request.app).bus.publish("awb.waiting_changed", {"id": queued.id})
+                return {**await _dump_detail(request, queued), "existing": True}
             if match:
                 out = await _dump_detail(request, match)
                 out["existing"] = True
@@ -319,11 +370,7 @@ async def list_table(
         for item in table["items"]:
             item["bc11"] = bc11
     elif warehouse == "cas" and items:
-        table, numbers = await asyncio.gather(
-            _dump_table(request, items), fetch_cas_bc11(item.awb_number for item in items),
-        )
-        for item in table["items"]:
-            item["bc11"] = numbers.get((item["awb_number"] or "").strip().upper())
+        table = await _dump_cas_table(request, items)
     else:
         table = await _dump_table(request, items)
     return {**table, "record_count": records, "row_count": rows}
@@ -354,12 +401,23 @@ async def table_suggestions(
 
 
 @router.get("/{awb_id}")
-async def get_awb(awb_id: int, request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
+async def get_awb(
+    awb_id: int, request: Request, _: None = Depends(require_operator), include_table: bool = False,
+) -> dict[str, Any]:
     """Detail satu AWB + parcel terpasang (untuk halaman /awb/:id)."""
     target = await request.app.state.store.get_awb(awb_id)
     if target is None:
         raise HTTPException(status_code=404, detail="AWB not found")
+    archive = await request.app.state.store.list_awb_rescan_archive(awb_id)
+    if include_table:
+        table = await (_dump_cas_table(request, [target]) if current_warehouse() == "cas"
+                       else _dump_table(request, [target]))
+        item = table["items"][0]
+        if archive:
+            item["rescan_archive"] = archive
+        return item
     out = await _dump_detail(request, target)
+    out["rescan_archive"] = archive
     if target.parcel_id:
         out["audit"] = await request.app.state.store.list_audit(target.parcel_id)
     return out
@@ -460,6 +518,15 @@ async def list_all(
     return await _dump_list(request, items)
 
 
+async def _dump_cas_table(request: Request, items) -> dict[str, Any]:
+    table, numbers = await asyncio.gather(
+        _dump_table(request, items), fetch_cas_bc11(item.awb_number for item in items),
+    )
+    for item in table["items"]:
+        item["bc11"] = numbers.get((item["awb_number"] or "").strip().upper())
+    return table
+
+
 async def _dump_table(request: Request, items) -> dict[str, Any]:
     if not items:
         return {"items": []}
@@ -519,6 +586,13 @@ def _dump(a) -> dict[str, Any]:
         "status": a.status,
         "status_ceisa": a.status_ceisa,
         "ceisa_response": a.ceisa_response,
+        **({"rescan": {
+            "reason": a.rescan_reason,
+            "priority": a.rescan_priority,
+            "notes": a.rescan_notes,
+            "requestedBy": a.rescan_requested_by,
+            "requestedAt": _rescan_time(a),
+        }} if getattr(a, "rescan_requested_at", None) else {}),
         "parcel_id": a.parcel_id,
         "created_at": created_at,
     }

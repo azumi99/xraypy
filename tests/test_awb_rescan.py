@@ -1,15 +1,21 @@
 import asyncio
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import jwt
+import numpy as np
 import pytest
 from fastapi import FastAPI
 
 from app.awb.router import router
 from app.awb.service import AwbService
+from app.dedup.shape_filter import ShapeFeatures
+from app.dedup.service import DedupService
+from app.dedup.store import SimilarMatch
 from app.events import EventBus
+from app.notifications import router as notification_router
 from app.security import require_operator
 from app.warehouse import warehouse_context
 
@@ -18,10 +24,12 @@ from app.warehouse import warehouse_context
 def app(store, settings, monkeypatch):
     from app.awb import router as router_module
 
+    monkeypatch.setattr("app.notifications.identity", lambda request: {"email": request.headers.get("X-Test-User", "operator@example.com")})
     settings.jwt_secret = "test-secret-" * 4
     monkeypatch.setattr(router_module, "identity", lambda request: {"email": "operator@example.com", "access": "bgd"})
     app = FastAPI()
     app.include_router(router, prefix="/api")
+    app.include_router(notification_router, prefix="/api")
     app.dependency_overrides[require_operator] = lambda: None
     app.state.store = store
     app.state.awb = AwbService(settings, store)
@@ -48,6 +56,90 @@ async def test_rescan_same_hawb_part_returns_existing(app, store, monkeypatch):
         assert again["existing"] is True and again["id"] == first["id"]
         other_part = (await client.post("/api/awb", json={"qr_code": "80004159_4_155"})).json()
         assert "existing" not in other_part and other_part["id"] != first["id"]
+
+
+@pytest.mark.parametrize("warehouse", ["cas", "bgd"])
+async def test_rescan_request_and_qr_requeue_replace_capture(app, store, monkeypatch, warehouse):
+    from app.awb import router as router_module
+
+    monkeypatch.setattr(router_module, "mawb_candidates", AsyncMock(return_value=["MASTER"]))
+    token = warehouse_context.set(warehouse)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+            qr = {"qr_code": "HOUSE_1_2"}
+            awb = (await client.post("/api/awb", json=qr)).json()
+            path = f"/api/awb/{awb['id']}/rescan"
+            form = {"reason": "Citra kabur", "priority": "Tinggi", "notes": "  Cek tampak samping  "}
+            assert (await client.post(path, json=form)).status_code == 409
+            capture = dict(embedding=np.ones(8, dtype=np.float32), model_name="test", model_version="1",
+                           shape=ShapeFeatures(area=500, aspect_ratio=2, hu=[0] * 7),
+                           sim_score=None, require_awb=True, track_id=1)
+            original, _ = await store.finalize_new(batch_id="first", crop_ref="first/top.png", crop_ref_side="first/side.png", **capture)
+            old_check = (await client.post("/api/awb/qr-check", json=qr)).json()
+            result = (await client.post(path, json=form)).json()
+            assert result["status"] == "RESCAN"
+            assert result["rescan"]["requestedBy"] == "operator@example.com"
+            assert result["rescan"]["notes"] == "Cek tampak samping"
+            assert (await client.post(path, json=form)).status_code == 409
+            assert (await client.get("/api/awb/waiting")).json()["items"] == []
+            assert (await client.get("/api/awb/rescans")).json()["items"] == [result]
+            notifications = (await client.get("/api/notifications")).json()["items"]
+            assert len(notifications) == 1
+            notification_id = notifications[0].pop("notification_id")
+            assert notifications[0].pop("read_at") is None
+            assert notifications[0] == result
+            assert (await client.get("/api/notifications")).json()["unread_count"] == 1
+            assert (await client.post(f"/api/notifications/read/{awb['id']}")).status_code == 204
+            read_inbox = (await client.get("/api/notifications")).json()
+            assert read_inbox["unread_count"] == 0 and read_inbox["items"][0]["read_at"]
+            assert (await client.get("/api/notifications", headers={"X-Test-User": "other@example.com"})).json()["unread_count"] == 1
+            other_warehouse = "cas" if warehouse == "bgd" else "bgd"
+            other_scope = warehouse_context.set(other_warehouse)
+            try:
+                assert (await client.get("/api/notifications")).json()["items"] == []
+            finally:
+                warehouse_context.reset(other_scope)
+
+            assert (await client.post("/api/awb", json={
+                **qr, "rescan": True, "proof_token": old_check["proof_token"],
+            })).status_code == 409
+            check = (await client.post("/api/awb/qr-check", json=qr)).json()
+            assert check["rescan_status"] == "rescan"
+            assert check["awb"]["parcel"]["crop_ref"] == "first/top.png"
+            payload = {**qr, "rescan": True, "proof_token": check["proof_token"]}
+            for _ in range(2):
+                response = await client.post("/api/awb", json=payload)
+                assert response.status_code == 200
+                assert response.json()["status"] == "REWAITING"
+                assert response.json()["id"] == awb["id"]
+            detail_path = f"/api/awb/{awb['id']}"
+            waiting_detail = (await client.get(detail_path)).json()
+            archive = waiting_detail["rescan_archive"]
+            assert len(archive) == 1
+            assert archive[0]["crop_ref"] == "first/top.png"
+            assert archive[0]["crop_ref_side"] == "first/side.png"
+            notice = (await client.get("/api/notifications")).json()["items"]
+            assert [(row["notification_id"], row["status"]) for row in notice] == [(notification_id, "REWAITING")]
+            assert len(await store.list_awbs()) == 1
+            assert [row["id"] for row in (await client.get("/api/awb/waiting")).json()["items"]] == [awb["id"]]
+            worker = SimpleNamespace(embed=AsyncMock(return_value=capture["embedding"]), model_name="test", model_version="1")
+            monkeypatch.setattr(store, "find_similar", AsyncMock(return_value=[SimilarMatch(original, 1.0, 0)]))
+            decision = await DedupService(app.state.settings, worker, store).process_parcel(
+                batch_id="second", track_id=1, crop_ref="second/top.png", shape=capture["shape"],
+                crop_bgra=np.ones((100, 100, 4), dtype=np.uint8),
+            )
+            updated, paired = decision.record, decision.awb
+            assert paired.id == awb["id"] and paired.status == "PAIRED"
+            assert paired.parcel_id == updated.id and paired.status_ceisa == "queued"
+            assert (await store.get(original.id)).awb_id is None
+            paired_detail = (await client.get(detail_path)).json()
+            assert paired_detail["rescan_archive"] == archive
+            assert paired_detail["parcel"]["crop_ref"] == "second/top.png"
+            assert (await client.get("/api/awb/rescans")).json()["items"] == []
+            assert (await client.get("/api/notifications")).json()["items"] == []
+            assert (await client.post("/api/awb", json=payload)).status_code == 409
+    finally:
+        warehouse_context.reset(token)
 
 
 async def test_simultaneous_qr_scans_create_only_one_awb(app, store, monkeypatch):

@@ -40,7 +40,7 @@ def page_allowed(path, menus):
         return "/labels" in menus
     if match := IMPORT_HISTORY_DETAIL.fullmatch(path):
         return match[1] in menus
-    return path.startswith("/awb/") and path.removeprefix("/awb/").isdigit() and "/awb" in menus
+    return "/awb" in menus and bool(re.fullmatch(r"/awb/(?:[0-9]+|rescan(?:/[0-9]+)?)", path))
 
 
 def api_allowed(path, method, menus):
@@ -62,6 +62,8 @@ def api_allowed(path, method, menus):
         return {"labels": "/labels", "clearance-types": "/clearance-type", "settings": "/settings"}[root] in allowed
     if path in ("/api/daily-report", "/api/daily-report/export"):
         return method in ("GET", "HEAD") and "/daily-report" in allowed
+    if path in ("/api/notifications", "/api/notifications/config", "/api/notifications/device") or re.fullmatch(r"/api/notifications/read/[0-9]+", path):
+        return "/awb" in allowed
     if path == "/api/awb/matrix/export":
         return "/matrix" in allowed
     if path in ("/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent"):

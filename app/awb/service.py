@@ -58,7 +58,7 @@ class AwbService:
         target = next((a for a in awbs if a.id == awb_id), None)
         if target is None:
             return False
-        if target.status == "PAIRED" and not force:
+        if target.parcel_id is not None and not force:
             raise AwbPairedError(
                 f"AWB {target.awb_number!r} sudah terpasang ke paket (id {target.parcel_id}). "
                 "Hapus dengan force=true untuk melepas ikatan (paket jadi tanpa AWB, tercatat di audit)."
