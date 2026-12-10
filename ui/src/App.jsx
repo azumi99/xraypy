@@ -9,6 +9,7 @@ import LiveMonitor from "./components/LiveMonitor";
 import AwbTab from "./components/AwbTab";
 import RescanQueueTab from "./components/RescanQueueTab";
 import RescanNotifications from "./components/RescanNotifications";
+import SuccessToast from "./components/SuccessToast";
 import Badge from "./components/Badge";
 import TableActionButton from "./components/TableActionButton";
 import MatrixTab from "./components/MatrixTab";
@@ -239,34 +240,56 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const [rescanCount, setRescanCount] = useState(0);
   const [notificationItems, setNotificationItems] = useState([]);
   const [pushNotice, setPushNotice] = useState(null);
+  const closePushNotice = useCallback(() => setPushNotice(null), []);
   const seenPushes = useRef(new Set());
+  const showRescanNotice = useCallback(({ id, notificationId, body }) => {
+    if (seenPushes.current.has(notificationId)) return false;
+    if (seenPushes.current.size >= 100) seenPushes.current.clear();
+    seenPushes.current.add(notificationId);
+    setPushNotice({ id, notificationId, warehouse: user.access, email: user.email, body });
+    return true;
+  }, [user.access, user.email]);
+
   const handlePush = useCallback((data) => {
     if (data?.kind !== "awb.rescan_requested" || data.warehouse !== user.access
-        || !/^\d+$/.test(data.awb_id) || !/^\d+$/.test(data.notification_id)
-        || seenPushes.current.has(data.notification_id)) return;
-    if (seenPushes.current.size >= 100) seenPushes.current.clear();
-    seenPushes.current.add(data.notification_id);
-    setPushNotice({ id: data.awb_id, warehouse: data.warehouse, body: data.body });
-    window.dispatchEvent(new Event(RESCAN_REQUESTS_CHANGED));
-  }, [user.access]);
+        || !/^\d+$/.test(data.awb_id) || !/^\d+$/.test(data.notification_id)) return;
+    if (showRescanNotice({ id: data.awb_id, notificationId: String(data.notification_id), body: data.body })) {
+      window.dispatchEvent(new Event(RESCAN_REQUESTS_CHANGED));
+    }
+  }, [showRescanNotice, user.access]);
   const push = useRescanPush(canViewRescan, user, handlePush);
+
   useEffect(() => {
-    if (!pushNotice) return;
-    const timeout = setTimeout(() => setPushNotice(null), 12000);
-    return () => clearTimeout(timeout);
-  }, [pushNotice]);
+    seenPushes.current.clear();
+  }, [user.access, user.email]);
 
   useEffect(() => {
     if (!canViewRescan) return;
     const controller = new AbortController();
     setNotificationItems([]);
     setRescanCount(0);
+    let observedInbox = false;
     const refresh = () => {
       api("/notifications", { signal: controller.signal, cache: "no-store" })
         .then(({ items, unread_count }) => {
           if (controller.signal.aborted) return;
           setNotificationItems(items.map(rescanFromAwb).filter(Boolean));
           setRescanCount(unread_count ?? 0);
+          // On load the bell already accounts for existing unread requests.
+          const unread = items.filter((item) => !item.read_at && item.status === "RESCAN");
+          if (observedInbox) {
+            const next = unread.find((item) => !seenPushes.current.has(String(item.notification_id)));
+            if (next) {
+              const shipment = next.hawb_number ? ` HAWB ${next.hawb_number}` : "";
+              const piece = next.part == null ? "" : ` · Koli ${next.part}${next.total == null ? "" : `/${next.total}`}`;
+              showRescanNotice({
+                id: next.id, notificationId: String(next.notification_id), body: `Rescan${shipment}${piece}`,
+              });
+            }
+          } else {
+            unread.forEach((item) => seenPushes.current.add(String(item.notification_id)));
+            observedInbox = true;
+          }
         })
         .catch(() => {});
       api("/awb/rescans", { signal: controller.signal, cache: "no-store" })
@@ -286,7 +309,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
       clearInterval(interval);
       window.removeEventListener(RESCAN_REQUESTS_CHANGED, refresh);
     };
-  }, [canViewRescan, user.access]);
+  }, [canViewRescan, showRescanNotice]);
   useEffect(() => {
     const id = rescanDetailId ?? awbDetailId;
     if (!canViewRescan || !id) return;
@@ -437,16 +460,17 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
           {canViewRescan && <RescanNotifications key={`${user.access}:${path}`} items={notificationItems} count={rescanCount} push={push}
             onOpenDetail={(id) => navigate(`/awb/rescan/${id}`)} onOpenList={() => navigate("/awb/rescan")} />}
         </div>
-        {canViewRescan && pushNotice?.warehouse === user.access && <section
-          role="status" aria-label="Pengajuan rescan baru" className="rescan-push-toast panel">
-          <strong>{pushNotice.body || "Ada pengajuan rescan X-ray baru."}</strong>
-          <button type="button" className="rescan-notification-footer" onClick={() => {
-            navigate(`/awb/rescan/${pushNotice.id}`);
-            setPushNotice(null);
-          }}>Lihat detail</button>
-          <button type="button" className="rescan-notification-footer muted"
-            onClick={() => setPushNotice(null)}>Tutup</button>
-        </section>}
+        {canViewRescan && pushNotice?.warehouse === user.access && pushNotice.email === user.email && (
+          <SuccessToast key={pushNotice.notificationId} title="Pengajuan Rescan" onClose={closePushNotice}
+            action={Number(pushNotice.id) > 0 && (
+              <button type="button" className="success-toast-action" onClick={() => {
+                navigate(`/awb/rescan/${pushNotice.id}`);
+                closePushNotice();
+              }}>Lihat detail</button>
+            )}>
+            {pushNotice.body || "Ada pengajuan rescan X-ray baru."}
+          </SuccessToast>
+        )}
         <main className="p-4 sm:px-7 pb-7 w-full min-w-0">
           {activePath === "/no-access" && <p className="panel" role="status">Belum ada menu yang diberikan ke akun ini.</p>}
           {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} /></Suspense>}

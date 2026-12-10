@@ -39,6 +39,8 @@ export default function RescanNotifications({ items, count, push, onOpenDetail, 
       <h3 className="px-4 py-3 text-sm font-bold">Notifikasi</h3>
       {push?.available && push.permission === "default" && <button type="button"
         className="rescan-notification-footer" onClick={push.requestPermission}>Aktifkan push notification</button>}
+      {push?.status === "ready" && <p className="muted px-4 py-2 text-xs">Push browser aktif.</p>}
+      {push?.permission === "denied" && <p className="muted px-4 py-2 text-xs">Izin notifikasi browser diblokir.</p>}
       {push?.status === "error" && <p className="muted px-4 py-2 text-xs" role="status">
         Push notification belum tersambung.
       </p>}
