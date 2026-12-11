@@ -38,7 +38,7 @@ export default function RescanDialog({ item, onSubmit, onClose }) {
       </p>
       <form className="mt-5 grid gap-4" onSubmit={submit}>
         <fieldset>
-          <legend className="text-sm font-bold">Alasan rescan</legend>
+          <legend className="text-sm font-bold">Alasan rescan<span className="text-bad" aria-hidden="true">*</span></legend>
           <div className="mt-2 flex flex-wrap gap-2">
             {RESCAN_REASONS.map((option) => (
               <label className="rescan-reason" key={option}>
@@ -50,8 +50,8 @@ export default function RescanDialog({ item, onSubmit, onClose }) {
           </div>
         </fieldset>
         <label className="grid gap-2 text-sm font-bold">
-          Prioritas
-          <select name="priority" className="select-clay w-full" defaultValue="Normal">
+          <span>Prioritas<span className="text-bad" aria-hidden="true">*</span></span>
+          <select name="priority" className="select-clay w-full" defaultValue="Normal" required>
             {RESCAN_PRIORITIES.map((option) => <option key={option}>{option}</option>)}
           </select>
         </label>
