@@ -525,7 +525,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
               rescanDetail={Boolean(rescanDetailId)}
               warehouse={user.access}
               readOnly
-              canRescan={canViewRescan}
+              canRescan={canViewRescan && user.role === "bc"}
               onBack={() => navigate(rescanDetailId ? "/awb/rescan" : "/awb")}
               onChanged={refreshSession}
             />
