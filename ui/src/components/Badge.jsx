@@ -1,5 +1,8 @@
 const statusTones = new Map([
   ["COMPLETE", "success"],
+  ["SUBMITED", "success"],
+  ["SUBMITTED", "success"],
+  ["FAILED", "danger"],
   ["PAIRED", "success"],
   ["TERSIMPAN", "success"],
   ["INCOMPLETE", "warning"],
