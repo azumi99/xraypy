@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ceisaResponseTimestamp, formatCeisaResponse } from "./ceisaResponse.js";
+import { ceisaResponseSteps, ceisaResponseTimestamp, formatCeisaResponse } from "./ceisaResponse.js";
 
 test("extracts the CEISA message for CN1 and CN Duty and preserves other response formats", () => {
   const json = '{"message":"Sukses Kirim Foto Xray","code":"200"}';
@@ -38,5 +38,25 @@ test("recognizes CN1 from nomorAju when the row has no clearance type", () => {
   for (const ceisa_response of [payload, JSON.stringify(payload)]) {
     assert.equal(formatCeisaResponse({ ceisa_response }), payload.message);
     assert.equal(ceisaResponseTimestamp({ ceisa_response }), payload.timestamp);
+  }
+});
+
+test("shows the highest CEISA step in the list and sorts piece history by code", () => {
+  const history = [
+    { kode: 3, nama: "Menunggu Pencocokan", label: "WAITING_MATCHING", waktu: "2026-12-14 16:57:54" },
+    { kode: "1", nama: "Tertunda", label: "PENDING", waktu: "2026-12-14 16:57:53" },
+    { kode: 2, nama: "Menunggu Upload", label: "WAITING_UPLOAD", waktu: "2026-12-14 16:57:53" },
+  ];
+  for (const response of [history, JSON.stringify(history), { data: history }, history.map((step) => JSON.stringify(step)).join(",")]) {
+    const item = { clearance_types: ["BC23"], ceisa_response: response };
+    assert.deepEqual(ceisaResponseSteps(item).map((step) => step.code), [1, 2, 3]);
+    assert.equal(formatCeisaResponse(item), "3 · Menunggu Pencocokan");
+    assert.equal(ceisaResponseTimestamp(item), "2026-12-14 16:57:54");
+  }
+  for (const type of ["CN1", "ON DUTTY"]) {
+    const item = { clearance_types: [type], ceisa_response: { message: "Berhasil", data: history } };
+    assert.deepEqual(ceisaResponseSteps(item).map((step) => step.code), [1, 2, 3]);
+    assert.equal(formatCeisaResponse(item), "3 · Menunggu Pencocokan");
+    assert.equal(formatCeisaResponse({ ...item, ceisa_response: { message: "Berhasil" } }), "Berhasil");
   }
 });

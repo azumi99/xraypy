@@ -10,7 +10,7 @@ import { groupAwbs } from "../awbGroups";
 import { useAwbDisplayStore } from "../store/awbDisplay";
 import { shouldRefreshAwbs } from "../awbEvents";
 import { groupManifestRequests } from "../manifestRequests";
-import { ceisaResponseTimestamp, formatCeisaResponse } from "../ceisaResponse";
+import { ceisaResponseSteps, ceisaResponseTimestamp, formatCeisaResponse, formatCeisaStep } from "../ceisaResponse";
 
 const EMPTY_ITEMS = [];
 const FILTER_FIELDS = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", "Clearance Type"], ["flight", "Flight"], ["status_ceisa", "Status CEISA"]];
@@ -290,7 +290,10 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
           <tr>{pieceColumns.map((label) => <th key={label}>{label}</th>)}</tr>}
         </thead>
         <tbody>
-          {grouped ? pageItems.map((group, i) => <tr key={group.items[0].id} className="cursor-pointer" onClick={() => onOpenDetail?.(group.items[0].id)}>
+          {grouped ? pageItems.map((group, i) => {
+            const latestStep = group.items.flatMap(ceisaResponseSteps)
+              .sort((a, b) => b.code - a.code || b.time.localeCompare(a.time))[0];
+            return <tr key={group.items[0].id} className="cursor-pointer" onClick={() => onOpenDetail?.(group.items[0].id)}>
             <td className="muted">{(page - 1) * pageSize + i + 1}</td>
             <td><strong>{group.mawb || "—"}</strong></td>
             <td><button type="button" className="awb-number" onClick={(event) => { event.stopPropagation(); onOpenDetail?.(group.items[0].id); }}>
@@ -308,9 +311,9 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
               {[...new Set(group.items.map((item) => (item.status_ceisa ?? "queued").toUpperCase()))].map((status) =>
                 <StatusBadge key={status} status={status} />)}
             </span></td>
-            <td>{[...new Set(group.items.map(formatCeisaResponse).filter(Boolean))].join(" · ") || "—"}</td>
-            <td>{[...new Set(group.items.map(ceisaResponseTimestamp).filter(Boolean))].join(" · ") || "—"}</td>
-          </tr>) : pageItems.map((a, i) => {
+            <td>{latestStep ? formatCeisaStep(latestStep) : [...new Set(group.items.map(formatCeisaResponse).filter(Boolean))].join(" · ") || "—"}</td>
+            <td>{(latestStep ? latestStep.time : [...new Set(group.items.map(ceisaResponseTimestamp).filter(Boolean))].join(" · ")) || "—"}</td>
+          </tr>; }) : pageItems.map((a, i) => {
             const canDelete = a.status !== "PAIRED";
             const title = canDelete ? "Hapus permanen" : "Hapus permanen (force — paket terkait jadi tanpa AWB, tercatat di audit)";
             return (

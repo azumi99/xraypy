@@ -1,3 +1,4 @@
+import { ceisaResponseMessage, ceisaResponseSteps, ceisaResponseTimestamp, formatCeisaResponse } from "../ceisaResponse";
 import Badge, { StatusBadge } from "./Badge";
 import RescanDialog from "./RescanDialog";
 import XrayPhotoPreview from "./XrayPhotoPreview";
@@ -252,6 +253,10 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
           </span>
         </div>
         {displayedItems.map((item) => {
+          const ceisaSteps = ceisaResponseSteps(item);
+          const ceisaMessage = ceisaResponseMessage(item)
+            || (!ceisaSteps.length ? formatCeisaResponse(item) : "");
+          const ceisaTime = ceisaMessage && ceisaResponseTimestamp(item);
           const rewaiting = item.status === "REWAITING";
           const parcel = rewaiting ? null : item.parcel;
           const previous = rewaiting ? item.parcel : null;
@@ -267,6 +272,10 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                 <h4 id={`awb-capture-${item.id}`}>Part {item.part ?? "—"} / {item.total ?? "—"}</h4>
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   {rescanBadge ? <Badge tone={rescanBadge[1]}>{rescanBadge[0]}</Badge> : <StatusBadge status={status} />}
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="muted text-xs font-bold">Status CEISA</span>
+                    <StatusBadge status={(item.status_ceisa ?? "queued").toUpperCase()} />
+                  </span>
                   {canRescan && !rescanDetail && item.status === "PAIRED" && (parcel?.crop_ref || parcel?.crop_ref_side) &&
                       <button type="button" className="btn-ghost awb-rescan-button" aria-haspopup="dialog"
                         aria-label={`Rescan koli ${item.part ?? item.id}`}
@@ -302,6 +311,37 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                       ["Waktu capture", parcel?.created_at],
                     ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}
                   </dl>
+                  {(ceisaMessage || ceisaSteps.length > 0) && <details className="awb-capture-disclosure">
+                    <summary>Riwayat CEISA</summary>
+                    {ceisaMessage && <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                        <p className="min-w-0 break-words text-xs font-bold">{ceisaMessage}</p>
+                        {ceisaTime && <span className="muted text-[11px] tabular-nums">{ceisaTime}</span>}
+                      </div>
+                    </div>}
+                    {ceisaSteps.length > 0 && <ol className="mt-3 grid gap-0">
+                      {ceisaSteps.map((step, index) => {
+                        const latest = index === ceisaSteps.length - 1;
+                        return <li key={`${step.code}:${step.time}:${index}`}
+                          className="relative grid grid-cols-[1.75rem_minmax(0,1fr)] gap-2.5 pb-3 last:pb-0">
+                          {!latest && <span aria-hidden="true"
+                            className="absolute bottom-0 left-[13px] top-7 w-px bg-[var(--border)]" />}
+                          <span aria-label={`Kode ${step.code}`}
+                            className={`grid h-7 w-7 place-items-center rounded-full border text-xs font-bold tabular-nums ${latest
+                              ? "border-[var(--cta)] bg-[#146c43] text-white" : "border-[var(--border)] bg-[var(--bg)]"}`}>
+                            {step.code}
+                          </span>
+                          <div className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2">
+                            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                              <strong className="min-w-0 break-words text-xs">{step.name || step.label}</strong>
+                              {step.time && <span className="muted text-[11px] tabular-nums">{step.time}</span>}
+                            </div>
+                            {step.label && <div className="mt-1.5"><StatusBadge status={step.label} /></div>}
+                          </div>
+                        </li>;
+                      })}
+                    </ol>}
+                  </details>}
                   {parcel && <details className="awb-capture-disclosure">
                     <summary>Data teknis</summary>
                     <dl className="awb-info-list">
