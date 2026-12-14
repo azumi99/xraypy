@@ -60,12 +60,19 @@ def test_held_top_box_does_not_trigger_capture(tmp_path):
     asyncio.run(run())
 
 
-async def test_top_capture_waits_for_left_clearance(tmp_path):
-    pipeline = Pipeline(Settings(_env_file=None, crop_dir=tmp_path), MagicMock(), MagicMock(), MagicMock())
+@pytest.mark.parametrize("direction,boxes,expected", [
+    ("left_to_right", [(0, 10, 60, 70), (2, 10, 105, 70), (40, 10, 140, 70)],
+     (40, 13, 140, 73)),
+    ("right_to_left", [(339, 10, 399, 70), (294, 10, 397, 70), (259, 10, 359, 70)],
+     (259, 13, 359, 73)),
+])
+async def test_top_capture_waits_for_entry_edge_clearance(tmp_path, direction, boxes, expected):
+    settings = Settings(_env_file=None, crop_dir=tmp_path, xray_machine={"capture_direction": direction})
+    pipeline = Pipeline(settings, MagicMock(), MagicMock(), MagicMock())
     pipeline.session.batch_id = "test"
     frame = np.zeros((100, 400, 3), dtype=np.uint8)
-    boxes = iter([(0, 10, 60, 70), (2, 10, 105, 70), (40, 10, 140, 70)])
-    pipeline._detector = SimpleNamespace(process=lambda _: [SimpleNamespace(parcel_id=1, bbox=next(boxes), conf=0.9)])
+    detections = iter(boxes)
+    pipeline._detector = SimpleNamespace(process=lambda _: [SimpleNamespace(parcel_id=1, bbox=next(detections), conf=0.9)])
     pipeline._capture_with_effect = AsyncMock()
     for _ in range(2):
         await pipeline._process_track_frame({"top": frame})
@@ -73,7 +80,7 @@ async def test_top_capture_waits_for_left_clearance(tmp_path):
     await pipeline._process_track_frame({"top": frame})
     await asyncio.sleep(0)
     pipeline._capture_with_effect.assert_awaited_once()
-    assert pipeline._capture_with_effect.await_args.args[0].bbox == (40, 13, 140, 73)
+    assert pipeline._capture_with_effect.await_args.args[0].bbox == expected
 
 
 def test_blob_assist_detects_parcel_without_detecting_control_panel():
@@ -1005,6 +1012,7 @@ async def test_start_session_ignores_parcels_already_on_screen_until_new_entry(t
     settings = Settings(_env_file=None, crop_dir=tmp_path, pipeline_mode="track")
     dedup = MagicMock()
     dedup.store.last_idx = AsyncMock(return_value=0)
+    dedup.store.get_xray_device = AsyncMock(return_value=None)
     bus = MagicMock(publish=AsyncMock())
     pipeline = Pipeline(settings, dedup, bus, MagicMock())
     pipeline._run_loop = AsyncMock()

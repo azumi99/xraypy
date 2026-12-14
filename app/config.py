@@ -195,6 +195,7 @@ class XrayMachineConfig(BaseModel):
     weight_xray: float = Field(14950.2, ge=0)
     entry_gate: str = Field("GATE-A1", min_length=1, max_length=128)
     entry_speed_view: str = Field("12.5 km/h", min_length=1, max_length=128)
+    capture_direction: Literal["left_to_right", "right_to_left"] = "left_to_right"
 
 
 class LiveMirrorConfig(BaseModel):

@@ -55,6 +55,8 @@ def api_allowed(path, method, menus):
             return menu in allowed
     if path == "/api/users" or path.startswith("/api/users/"):
         return "/users" in allowed
+    if path == "/api/settings/capture-direction":
+        return "/live" in allowed
     if path.startswith(("/api/labels/", "/api/clearance-types/", "/api/settings/")) or path in (
         "/api/labels", "/api/clearance-types",
     ):

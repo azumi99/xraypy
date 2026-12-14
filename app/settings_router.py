@@ -15,19 +15,43 @@ from .warehouse import current_warehouse
 router = APIRouter(prefix="/settings", tags=["settings"])
 
 
+async def load_xray_machine(request: Request) -> XrayMachineConfig:
+    stored = await request.app.state.store.get_xray_device(current_warehouse())
+    if stored is None:
+        return request.app.state.settings.xray_machine.model_copy()
+    return XrayMachineConfig.model_validate_json(stored)
+
+
 @router.get("/xray-machine")
 async def xray_machine(request: Request, _: None = Depends(require_operator)):
-    data = await request.app.state.store.get_xray_device(current_warehouse())
-    config = request.app.state.settings.xray_machine if data is None else XrayMachineConfig.model_validate_json(data)
+    config = await load_xray_machine(request)
     return JSONResponse(config.model_dump(by_alias=True), headers={"Cache-Control": "no-store"})
 
 
 @router.put("/xray-machine")
 async def save_xray_machine(config: XrayMachineConfig, request: Request, _: None = Depends(require_operator)):
-    if config.model_fields_set != set(XrayMachineConfig.model_fields):
+    if set(XrayMachineConfig.model_fields) - {"capture_direction"} - config.model_fields_set:
         raise HTTPException(422, "Lengkapi semua field data mesin X-ray.")
-    await request.app.state.store.save_xray_device(current_warehouse(), config.model_dump_json(by_alias=True))
+    async with site_control_lock(request.app):
+        config.capture_direction = (await load_xray_machine(request)).capture_direction
+        await request.app.state.store.save_xray_device(current_warehouse(), config.model_dump_json(by_alias=True))
     return JSONResponse(config.model_dump(by_alias=True), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/capture-direction")
+async def capture_direction(request: Request, _: None = Depends(require_operator)):
+    config = await load_xray_machine(request)
+    return JSONResponse({"direction": config.capture_direction}, headers={"Cache-Control": "no-store"})
+
+
+@router.put("/capture-direction")
+async def save_capture_direction(direction: Literal["left_to_right", "right_to_left"], request: Request,
+                                 _: None = Depends(require_operator)):
+    async with site_control_lock(request.app):
+        config = await load_xray_machine(request)
+        config.capture_direction = direction
+        await request.app.state.store.save_xray_device(current_warehouse(), config.model_dump_json(by_alias=True))
+    return {"direction": direction}
 
 
 @router.get("/tunnels")

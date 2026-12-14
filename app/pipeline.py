@@ -196,6 +196,7 @@ class Pipeline:
         self._live_publisher = None
         self._settings = settings
         self._dedup = dedup
+        self._reverse_capture = settings.xray_machine.capture_direction == "right_to_left"
         self._bus = bus
         self._sources = source
         self._tracker = StripTracker(self._strip_cfg())
@@ -244,6 +245,12 @@ class Pipeline:
             logger.warning("stale session found (task %s) — cleaning up", "dead" if self._task else "missing")
             await self.stop_session()
         from .warehouse import current_warehouse
+        from .config import XrayMachineConfig
+
+        if self._settings.pipeline_mode == "track":
+            stored = await self._dedup.store.get_xray_device(current_warehouse())
+            config = self._settings.xray_machine if stored is None else XrayMachineConfig.model_validate_json(stored)
+            self._reverse_capture = config.capture_direction == "right_to_left"
         batch_id = new_batch_id()
         if current_warehouse() == "cas":
             batch_id = f"cas/{batch_id}"
@@ -730,6 +737,24 @@ class Pipeline:
                 if isinstance(result, BaseException):
                     raise result
 
+    def _capture_coordinates(self, box, width):
+        # The same transform converts between entry-relative and image coordinates.
+        if not self._reverse_capture:
+            return box
+        left, top, right, bottom = box
+        return width - 1 - right, top, width - 1 - left, bottom
+
+    def _entry_parcels(self, parcels, width):
+        if not self._reverse_capture:
+            return parcels
+        from .detector import ParcelDetection
+
+        return [
+            ParcelDetection(det.parcel_id, self._capture_coordinates(det.bbox, width),
+                            det.conf, getattr(det, "observed", True))
+            for det in parcels
+        ]
+
     async def _process_top_track_frame(self, top: np.ndarray, captured_at: float, batch_id: str | None) -> None:
         from .detector import ParcelDetection, ParcelTracker, capture_silhouettes, make_detector
 
@@ -745,15 +770,17 @@ class Pipeline:
             parcels = await asyncio.to_thread(self._detector.process, top, reference_delta=delta)
         else:
             parcels = await asyncio.to_thread(self._detector.process, top)
+        W = top.shape[1]
+        parcels = self._entry_parcels(parcels, W)
+        entry_frame = top[:, ::-1] if self._reverse_capture else top
         observed_top = any(getattr(det, "observed", True) for det in parcels)
-        silhouettes = await asyncio.to_thread(capture_silhouettes, top if observed_top else top[:, :top.shape[1] // 4 or 1])
+        silhouettes = await asyncio.to_thread(capture_silhouettes, entry_frame if observed_top else entry_frame[:, :W // 4 or 1])
         self._annotated_source = top
 
-        W = top.shape[1]
         clipped = self._clipped_entry_silhouettes(silhouettes, top.shape)
         startup_frame = self._track_startup_frame("top", parcels, top.shape, clipped)
         entry_hint = self._track_edge_entry(
-            "top", parcels, self._track_states, top, clipped, captured_at, startup_frame,
+            "top", parcels, self._track_states, entry_frame, clipped, captured_at, startup_frame,
         )
         seen: set[int] = set()
         leftmost = True
@@ -766,7 +793,7 @@ class Pipeline:
             )
             st["hits"] += 1
             st["misses"] = 0
-            x1, y1, x2, y2 = det.bbox
+            x1, y1, x2, y2 = self._capture_coordinates(det.bbox, W)
             ov = self.overlays.get(det.parcel_id)
             if ov is None:
                 self.overlays[det.parcel_id] = ParcelOverlay(
@@ -782,7 +809,7 @@ class Pipeline:
             capturing = ready and leftmost
             leftmost = False
             if capturing:
-                left, upper, right, lower = bounds
+                left, upper, right, lower = self._capture_coordinates(bounds, W)
                 st["captured"] = True
                 self._track_edge_entries.pop("top", None)
                 st["capturing"] = True
@@ -825,12 +852,14 @@ class Pipeline:
             kwargs["reference_delta"] = delta
         parcels = await asyncio.to_thread(self._side_detector.process, side, **kwargs)
         h, w = side.shape[:2]
+        parcels = self._entry_parcels(parcels, w)
+        entry_frame = side[:, ::-1] if self._reverse_capture else side
         observed_side = any(getattr(det, "observed", True) for det in parcels)
-        silhouettes = await asyncio.to_thread(capture_silhouettes, side if observed_side else side[:, :w // 4 or 1])
+        silhouettes = await asyncio.to_thread(capture_silhouettes, entry_frame if observed_side else entry_frame[:, :w // 4 or 1])
         clipped = self._clipped_entry_silhouettes(silhouettes, side.shape)
         startup_frame = self._track_startup_frame("side", parcels, side.shape, clipped)
         entry_hint = self._track_edge_entry(
-            "side", parcels, self._side_track_states, side, clipped, captured_at, startup_frame,
+            "side", parcels, self._side_track_states, entry_frame, clipped, captured_at, startup_frame,
         )
         seen = set()
         overlays = []
@@ -838,11 +867,11 @@ class Pipeline:
         matched_time = captured_at - self._settings.capture.pairing_side_delay_s
         for det in sorted(parcels, key=lambda parcel: (parcel.bbox[0], parcel.parcel_id)):
             if not getattr(det, "observed", True):
-                x1, y1, x2, y2 = det.bbox
+                x1, y1, x2, y2 = self._capture_coordinates(det.bbox, w)
                 overlays.append(ParcelOverlay(det.parcel_id, x1, x2, y1=y1, y2=y2, conf=det.conf))
                 continue
             seen.add(det.parcel_id)
-            x1, y1, x2, y2 = det.bbox
+            x1, y1, x2, y2 = self._capture_coordinates(det.bbox, w)
             st = self._side_track_states.setdefault(det.parcel_id, {
                 "hits": 0, "captured": False, "misses": 0,
             })
@@ -853,9 +882,10 @@ class Pipeline:
                 entry_hint=entry_hint if leftmost else None,
                 side_belt_edge=roi_end < full_side.shape[0], max_left_fraction=0.20,
             )
-            span = (bounds[0] / w, bounds[2] / w)
+            left, top, right, bottom = self._capture_coordinates(bounds, w)
+            span = (left / w, right / w)
             recovery_seq = None
-            if ready and leftmost and span[0] > 0.10:
+            if ready and leftmost and bounds[0] / w > 0.10:
                 # Only recover a late side frame if its track really entered and
                 # one pending top crop agrees strongly in time and belt position.
                 compatible = [
@@ -871,7 +901,6 @@ class Pipeline:
             capturing = ready and leftmost
             leftmost = False
             if capturing:
-                left, top, right, bottom = bounds
                 px = max(round((right - left) * 0.15), round(w * 8 / 640))
                 py = max(round((bottom - top) * 0.15), round(h * 8 / 360))
                 patch = side[max(0, top - py):min(h, bottom + py + 1),

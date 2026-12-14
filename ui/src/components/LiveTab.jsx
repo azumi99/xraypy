@@ -8,8 +8,48 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
   const sideSource = useRef(null);
   const [starting, setStarting] = useState(false);
   const [sessionError, setSessionError] = useState("");
+  const [captureDirection, setCaptureDirection] = useState("");
+  const [savingDirection, setSavingDirection] = useState(false);
+  const [directionMessage, setDirectionMessage] = useState("");
+  const [directionLoadAttempt, setDirectionLoadAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!visible || readOnly) return;
+    const request = new AbortController();
+    setDirectionMessage("");
+    api("/settings/capture-direction", { cache: "no-store", signal: request.signal })
+      .then(({ direction }) => setCaptureDirection(direction))
+      .catch(() => {
+        if (!request.signal.aborted) setDirectionMessage("Arah capture gagal dimuat.");
+      });
+    return () => request.abort();
+  }, [visible, readOnly, warehouse, directionLoadAttempt]);
+
+  useEffect(() => {
+    if (directionMessage !== "Arah tersimpan.") return;
+    const timer = setTimeout(() => setDirectionMessage(""), 2500);
+    return () => clearTimeout(timer);
+  }, [directionMessage]);
+
+  async function changeDirection(direction) {
+    if (direction === captureDirection || savingDirection) return;
+    setSavingDirection(true);
+    setDirectionMessage("");
+    try {
+      const { direction: saved } = await api(
+        `/settings/capture-direction?direction=${encodeURIComponent(direction)}`, { method: "PUT" },
+      );
+      setCaptureDirection(saved);
+      setDirectionMessage(session?.running ? "Arah tersimpan. Restart sesi untuk menerapkan." : "Arah tersimpan.");
+    } catch {
+      setDirectionMessage("Arah capture gagal disimpan.");
+    } finally {
+      setSavingDirection(false);
+    }
+  }
+
   const start = async () => {
-    if (starting) return;
+    if (starting || savingDirection) return;
     if (session?.running && !confirm("Session masih berjalan. Hentikan sesi lama dan mulai sesi baru?")) return;
     setStarting(true);
     setSessionError("");
@@ -41,14 +81,41 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
   return (
     <div className="grid min-w-0 gap-5">
       <section className="panel min-w-0" aria-label="Kamera X-ray">
-        {!readOnly && <div className="mb-4 flex flex-wrap items-center gap-2">
-          <button className="btn-clay !px-4 !py-2 !text-xs" onClick={start} disabled={starting}>
-            {starting ? "Menyiapkan…" : session?.running ? "Restart Session" : "Start Session"}
-          </button>
-          <button className="btn-clay-danger !px-4 !py-2 !text-xs" onClick={stop} disabled={starting}>
-            Stop
-          </button>
-          <span className="muted text-[11.5px]">mode: {session?.mode ?? "-"}</span>
+        {!readOnly && <div className="mb-5 grid gap-4 border-b border-[var(--border)] pb-4 md:grid-cols-[1fr_auto]">
+          <div className="grid content-start gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold">Sesi X-ray</span>
+              <span className="muted text-xs">{session?.mode ?? "—"}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button className="btn-clay !px-4 !py-2 !text-xs" onClick={start} disabled={starting || savingDirection}>
+                {starting ? "Menyiapkan…" : session?.running ? "Restart Session" : "Start Session"}
+              </button>
+              <button className="btn-clay-danger !px-4 !py-2 !text-xs" onClick={stop} disabled={starting}>
+                Stop
+              </button>
+            </div>
+          </div>
+          <div className="grid min-w-0 content-start gap-2">
+            <div id="capture-direction-label" className="text-xs font-bold">Arah Capture</div>
+            <div role="group" aria-labelledby="capture-direction-label"
+              className="grid grid-cols-2 rounded-lg border border-[var(--border)] p-1">
+              {[["left_to_right", "Kiri → Kanan"], ["right_to_left", "Kanan → Kiri"]].map(([direction, label]) => (
+                <button key={direction} type="button" aria-pressed={captureDirection === direction}
+                  className={`rounded-md px-3 py-1.5 text-xs font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cta)] disabled:cursor-not-allowed disabled:opacity-60 ${captureDirection === direction
+                    ? "bg-[var(--cta)] text-black" : "text-[var(--text-muted)] hover:bg-[var(--bg-cream)]"}`}
+                  disabled={!captureDirection || savingDirection || starting}
+                  onClick={() => changeDirection(direction)}>{label}</button>
+              ))}
+            </div>
+            {(savingDirection || directionMessage) && <div className="flex flex-wrap items-center gap-2">
+              <span role="status" className="muted text-xs">
+                {savingDirection ? "Menyimpan arah…" : directionMessage}
+              </span>
+              {!captureDirection && directionMessage && <button type="button" className="btn-ghost !px-2 !py-1 !text-xs"
+                onClick={() => setDirectionLoadAttempt((attempt) => attempt + 1)}>Coba lagi</button>}
+            </div>}
+          </div>
         </div>}
         {sessionError && <p role="alert" className="source-error mb-3">{sessionError}</p>}
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
