@@ -1,11 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import api from "../api";
 import { shouldRefreshAwbs } from "../awbEvents";
+import { photoPath } from "../photoSync";
 import { StatusBadge } from "./Badge";
+
+const PREVIEW_DURATION_MS = 120_000;
+const PREVIEW_LIMIT = 3;
+
+function CapturePreview({ label, reference }) {
+  const [fallback, setFallback] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const source = reference && (fallback ? photoPath(reference) : `/api/sync/photo?ref=${encodeURIComponent(reference)}`);
+  return <div className="min-w-0">
+    <p className="muted mb-1 text-xs">{label}</p>
+    <div className="grid aspect-video place-items-center overflow-hidden rounded-lg border border-[var(--border)]">
+      {source && !unavailable ? <img src={source} alt={label} className="h-full w-full object-contain"
+        onError={() => fallback ? setUnavailable(true) : setFallback(true)} />
+        : <span className="muted px-1 text-center text-xs">Menunggu foto</span>}
+    </div>
+  </div>;
+}
 
 export default function ScanQueue({ warehouse, onEvent, connected, waitingEventsAvailable, visible = true }) {
   const [waiting, setWaiting] = useState([]);
-  const [leaving, setLeaving] = useState([]);
+  const [previews, setPreviews] = useState([]);
   const [waitingError, setWaitingError] = useState(false);
   const refreshTimer = useRef(null);
   const waitingRequest = useRef(null);
@@ -28,24 +46,38 @@ export default function ScanQueue({ warehouse, onEvent, connected, waitingEvents
         if (requestVersion.current === version) setWaitingError(true);
       } finally {
         if (waitingRequest.current === request) waitingRequest.current = null;
-        if (requestVersion.current === version) setLeaving([]);
       }
     }, delay);
   }, []);
 
   useEffect(() => {
     if (!visible) return;
+    const controller = new AbortController();
     scheduleWaitingRefresh(0);
     const unsubscribe = onEvent((event) => {
       if (!shouldRefreshAwbs(event)) return;
       if (event.type === "parcel.saved" && event.awb_id != null) {
-        setLeaving((current) => [...new Set([...current, event.awb_id])]);
-        scheduleWaitingRefresh(650);
+        setWaiting((current) => current.filter((awb) => String(awb.id) !== String(event.awb_id)));
+        scheduleWaitingRefresh(0);
+        const savedAt = Date.now();
+        api(`/awb/${encodeURIComponent(event.awb_id)}`, { cache: "no-store", signal: controller.signal })
+          .then((awb) => {
+            if (controller.signal.aborted || awb.status !== "PAIRED"
+                || !awb.parcel || String(awb.parcel.id) !== String(event.id)) return;
+            setPreviews((current) => {
+              const scoped = current.filter((entry) => entry.warehouse === warehouse);
+              if (scoped.some((entry) => entry.awb.parcel.id === awb.parcel.id)) return current;
+              return [...scoped, { awb, warehouse, savedAt }]
+                .sort((a, b) => b.savedAt - a.savedAt).slice(0, PREVIEW_LIMIT);
+            });
+          })
+          .catch(() => {});
       } else {
         scheduleWaitingRefresh();
       }
     });
     return () => {
+      controller.abort();
       unsubscribe();
       clearTimeout(refreshTimer.current);
       refreshTimer.current = null;
@@ -69,6 +101,16 @@ export default function ScanQueue({ warehouse, onEvent, connected, waitingEvents
     return () => clearInterval(poll);
   }, [connected, waitingEventsAvailable, scheduleWaitingRefresh, visible]);
 
+  useEffect(() => {
+    if (!previews.length) return;
+    const oldest = previews.at(-1).savedAt;
+    const timer = setTimeout(() => {
+      setPreviews((current) => current.filter((entry) => Date.now() - entry.savedAt < PREVIEW_DURATION_MS));
+    }, Math.max(0, oldest + PREVIEW_DURATION_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [previews]);
+
+  const recent = previews.filter((entry) => entry.warehouse === warehouse);
   return (
     <section className="panel min-w-0" aria-labelledby="live-queue-title">
       <div className="scan-list-heading">
@@ -79,18 +121,34 @@ export default function ScanQueue({ warehouse, onEvent, connected, waitingEvents
       {waitingError && <p role="alert" className="source-error mb-3">Antrean AWB gagal dimuat. Data mungkin belum terbaru.</p>}
       <ol className="scan-list" aria-label="Antrean AWB menunggu scan">
         {waiting.map((awb, index) => (
-          <li key={awb.id} className={`scan-list-item ${leaving.includes(awb.id) ? "scan-list-item-leaving" : ""}`}>
+          <li key={awb.id} className="scan-list-item">
             <span className="scan-list-index">{String(index + 1).padStart(2, "0")}</span>
             <span className="scan-list-number">
               <span className="scan-list-waybill"><span className="scan-list-waybill-label">MAWB</span><span>{awb.awb_number || "—"}</span></span>
               <span className="scan-list-waybill"><span className="scan-list-waybill-label">HAWB</span><span>{awb.hawb_number || "—"}</span></span>
               <span className="scan-list-pieces">{awb.part != null ? `Piece ${awb.part} dari ${awb.total ?? "—"}` : "Piece —"}</span>
             </span>
-            <StatusBadge status={leaving.includes(awb.id) ? "Tersimpan" : "Waiting"} />
+            <StatusBadge status={awb.status === "REWAITING" ? "Rewaiting" : "Waiting"} />
           </li>
         ))}
       </ol>
       {waiting.length === 0 && <div className="scan-list-empty">Belum ada AWB dalam antrean.</div>}
+      {recent.length > 0 && <section className="mt-5 border-t border-[var(--border)] pt-4" aria-label="Baru Dipindai">
+        <h4 className="mb-3 text-sm font-bold">Baru Dipindai</h4>
+        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {recent.map(({ awb }) => (
+            <li key={awb.parcel.id} className="min-w-0 rounded-xl border border-[var(--border)] p-3">
+              <p className="mb-2 break-words text-sm font-bold">HAWB {awb.hawb_number || "—"}
+                {awb.part != null && <span className="muted ml-2 text-xs font-normal">Koli {awb.part}/{awb.total ?? "—"}</span>}
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <CapturePreview label="Tampak Atas" reference={awb.parcel.crop_ref} />
+                <CapturePreview label="Tampak Samping" reference={awb.parcel.crop_ref_side} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>}
     </section>
   );
 }

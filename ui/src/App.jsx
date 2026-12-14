@@ -221,7 +221,11 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
     : canOpenRequested ? requestedPath : warehousePath(defaultPage, user.access);
   const path = admin ? canonicalPath : canonicalPath.slice(user.access.length + 1);
   const showingPrintGuide = path === "/labels/guide";
-  const navigate = (to) => navigateRoute(admin ? to : `/${user.access}${to}`);
+  const [queuePreset, setQueuePreset] = useState("");
+  const navigate = (to, preset = "") => {
+    setQueuePreset(preset);
+    navigateRoute(admin ? to : `/${user.access}${to}`);
+  };
   useEffect(() => {
     if (canonicalPath !== currentPath) {
       window.history.replaceState({}, "", canonicalPath + window.location.search + window.location.hash);
@@ -473,7 +477,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
         )}
         <main className="p-4 sm:px-7 pb-7 w-full min-w-0">
           {activePath === "/no-access" && <p className="panel" role="status">Belum ada menu yang diberikan ke akun ini.</p>}
-          {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} /></Suspense>}
+          {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} onOpenQueue={canViewRescan ? navigate : undefined} /></Suspense>}
           {monitor && liveAccess && activePath === "/live" && <LiveMonitor key={user.access} warehouse={user.access} onEvent={onEvent}
             connected={connected} waitingEventsAvailable={waitingEventsAvailable} />}
           {!monitor && liveAccess && <div hidden={activePath !== "/live"}>
@@ -494,8 +498,8 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
                 </div>
               </div>}
               {canViewRescan && awbView === "rescan" ?
-                <RescanQueueTab key={user.access} warehouse={user.access} items={rescanItems} loadError={rescanLoadError} onOpenDetail={(id) => navigate(`/awb/rescan/${id}`)} /> :
-                <AwbTab key={user.access} warehouse={user.access} readOnly onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />}
+                <RescanQueueTab key={`${user.access}:${queuePreset}`} initialStatus={queuePreset} warehouse={user.access} items={rescanItems} loadError={rescanLoadError} onOpenDetail={(id) => navigate(`/awb/rescan/${id}`)} /> :
+                <AwbTab key={`${user.access}:${queuePreset}`} initialCeisaStatus={queuePreset} warehouse={user.access} readOnly onChanged={refreshSession} onOpenDetail={(id) => navigate(`/awb/${id}`)} onEvent={onEvent} connected={connected} />}
             </div>
           )}
           {activePath === "/daily-report" && <Suspense fallback={<div className="panel muted">Memuat rekap…</div>}>

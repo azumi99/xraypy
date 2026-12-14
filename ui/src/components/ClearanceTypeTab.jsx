@@ -30,7 +30,8 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
   const [notice, setNotice] = useState(null);
   const [filters, setFilters] = useState(initialFilters);
   const [appliedFilters, setAppliedFilters] = useState(initialFilters);
-  const [grouped, setGrouped] = useState(false);
+  const [groupBy, setGroupBy] = useState(null);
+  const grouped = groupBy !== null;
   const [expanded, setExpanded] = useState(new Set());
   const [selected, setSelected] = useState(new Set());
   const [page, setPage] = useState(1);
@@ -108,10 +109,13 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
       String(value ?? "").toLowerCase().includes(appliedFilters[key].trim().toLowerCase())),
   ));
   const groups = new Map();
-  for (const row of filteredRows) {
-    const group = groups.get(row.hawb);
-    if (group) group.push(row);
-    else groups.set(row.hawb, [row]);
+  if (grouped) {
+    for (const row of filteredRows) {
+      const groupKey = row[groupBy];
+      const group = groups.get(groupKey);
+      if (group) group.push(row);
+      else groups.set(groupKey, [row]);
+    }
   }
   const entries = grouped ? [...groups.values()] : filteredRows.map((row) => [row]);
   const totalPages = Math.max(1, Math.ceil(entries.length / pageSize));
@@ -190,9 +194,9 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h3>Mode Tampilan</h3>
         <div className="flex flex-wrap gap-2">
-          {[[true, "Grouping HAWB"], [false, "Non-Grouping"]].map(([mode, label]) => (
-            <button key={label} type="button" className={grouped === mode ? "btn-clay" : "btn-ghost"}
-              aria-pressed={grouped === mode} onClick={() => { setGrouped(mode); setPage(1); }}>{label}</button>
+          {[["hawb", "Grouping HAWB"], ["mawb", "Grouping MAWB"], [null, "Non-Grouping"]].map(([mode, label]) => (
+            <button key={label} type="button" className={groupBy === mode ? "btn-clay" : "btn-ghost"}
+              aria-pressed={groupBy === mode} onClick={() => { setGroupBy(mode); setExpanded(new Set()); setPage(1); }}>{label}</button>
           ))}
         </div>
       </div>
@@ -224,25 +228,26 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
             {visibleEntries.flatMap((items) => {
               const first = items[0];
               if (!grouped) return [dataRow(first)];
-              const { hawb } = first;
-              const isExpanded = expanded.has(hawb);
+              const groupKey = first[groupBy];
+              const groupLabel = `${groupBy.toUpperCase()} ${groupKey}`;
+              const isExpanded = expanded.has(groupKey);
               return [
-                <tr key={`group-${hawb}`} className={isExpanded ? "cursor-pointer font-bold" : "cursor-pointer"}
-                  onClick={() => toggle(hawb)}>
+                <tr key={`group-${groupBy}-${groupKey}`} className={isExpanded ? "cursor-pointer font-bold" : "cursor-pointer"}
+                  onClick={() => toggle(groupKey)}>
                   <td><ExpandRowButton expanded={isExpanded}
-                    label={`${isExpanded ? "Tutup" : "Buka"} grup HAWB ${hawb}`} onToggle={() => toggle(hawb)} /></td>
+                    label={`${isExpanded ? "Tutup" : "Buka"} grup ${groupLabel}`} onToggle={() => toggle(groupKey)} /></td>
                   {columns.map(([key]) => (
                     <td key={key}>
-                      {key === "hawb" ? (
+                      {key === groupBy ? (
                         <span className="inline-flex items-center gap-3 whitespace-nowrap">
                           <Badge tone="info" aria-label={`${items.length} data`}>{items.length}</Badge>
-                          {hawb}
+                          {groupKey}
                         </span>
                       ) : items.every((row) => row[key] === first[key]) ? displayValue(first, key) ?? "—" : "Beragam"}
                     </td>
                   ))}
                   {!readOnly && <td onClick={(event) => event.stopPropagation()}>
-                    {deleteButton(items, `Delete ${items.length} data HAWB ${hawb}`)}
+                    {deleteButton(items, `Delete ${items.length} data ${groupLabel}`)}
                   </td>}
                 </tr>,
                 ...(isExpanded ? items.map(dataRow) : []),

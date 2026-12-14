@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import api from "../api";
+import { ceisaResponseTimestamp } from "../ceisaResponse";
 import { shouldRefreshAwbs } from "../awbEvents";
 import { groupAwbs } from "../awbGroups";
 import { groupManifestRequests } from "../manifestRequests";
 
-export default function Dashboard({ session, onEvent }) {
+export default function Dashboard({ session, onEvent, onOpenQueue }) {
   const [items, setItems] = useState(null);
   const [error, setError] = useState(false);
   const load = useCallback(async () => {
@@ -99,6 +100,15 @@ export default function Dashboard({ session, onEvent }) {
   }).format(latestTimestamp);
 
   const count = (status) => items == null ? "—" : items.filter((item) => item.status === status).length;
+  const submitted = items?.filter((item) => item.status_ceisa?.toUpperCase() === "SUBMITED");
+  const failed = items?.filter((item) => item.status_ceisa?.toUpperCase() === "FAILED");
+  const lastFailure = failed?.map(ceisaResponseTimestamp).filter(Boolean).sort().at(-1);
+  const actions = [
+    ["CEISA berhasil", submitted?.length ?? "—", "Status SUBMITED", "/awb", "SUBMITED"],
+    ["CEISA gagal", failed?.length ?? "—", lastFailure ? `Respons terakhir ${lastFailure}` : "Status FAILED", "/awb", "FAILED"],
+    ["Rescan", count("RESCAN"), "Menunggu pindai ulang label", "/awb/rescan", "rescan"],
+    ["Rewaiting", count("REWAITING"), "Sudah masuk antrean X-ray", "/awb/rescan", "rewaiting"],
+  ];
   const groups = items && manifestSnapshot?.items === items
     ? groupAwbs(items, manifestSnapshot.manifests) : null;
   const incomplete = groups?.filter((group) => group.status === "INCOMPLETE").length ?? "—";
@@ -152,6 +162,19 @@ export default function Dashboard({ session, onEvent }) {
         <span className="dashboard-card-label">{label}</span><strong>{value}</strong><span className="dashboard-card-description">{description}</span>
       </div>)}
     </section>
+    {onOpenQueue && <section aria-labelledby="dashboard-action-title">
+      <h3 id="dashboard-action-title" className="mb-3 font-bold">Perlu Tindakan</h3>
+      <div className="dashboard-cards">
+        {actions.map(([label, value, description, path, filter]) => (
+          <button key={filter} type="button" className={`dashboard-card dashboard-card-${filter === "SUBMITED" ? "paired" : "incomplete"} text-left`}
+            onClick={() => onOpenQueue(path, filter)}>
+            <span className="dashboard-card-label">{label}</span>
+            <strong>{value}</strong>
+            <span className="dashboard-card-description">{description}</span>
+          </button>
+        ))}
+      </div>
+    </section>}
     <div className="dashboard-content">
       <section className="dashboard-panel">
         <div className="dashboard-panel-heading"><div><span className="awb-eyebrow">STATISTIK</span><h3>AWB tujuh hari terakhir</h3><p className="muted text-xs">Waiting dan Complete per AWB. Incomplete per MAWB, berdasarkan tanggal AWB pertamanya.</p></div></div>

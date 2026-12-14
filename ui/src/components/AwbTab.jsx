@@ -39,7 +39,7 @@ function captureFilterBound(value, end = false) {
   return timestamp + (end ? (dateOnly ? 86_400_000 : 60_000) : 0);
 }
 
-export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, warehouse, readOnly = false }) {
+export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetail, onEvent, connected, warehouse, readOnly = false }) {
   const showBc11 = warehouse === "cas";
   const pieceColumns = awbPieceColumns(warehouse);
   if (!readOnly) pieceColumns.splice(-1, 0, "Aksi");
@@ -51,10 +51,10 @@ export default function AwbTab({ onChanged, onOpenDetail, onEvent, connected, wa
   const [pageSize, setPageSize] = useState(10);
   const [page, setPage] = useState(1);
   const [manifests, setManifests] = useState({});
-  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [filters, setFilters] = useState(() => ({ ...EMPTY_FILTERS, status_ceisa: initialCeisaStatus }));
   const [dateError, setDateError] = useState("");
   const [withTime, setWithTime] = useState({});
-  const [applied, setApplied] = useState(EMPTY_FILTERS);
+  const [applied, setApplied] = useState(() => ({ ...EMPTY_FILTERS, status_ceisa: initialCeisaStatus }));
   const [suggestions, setSuggestions] = useState({});
   const [suggestionField, setSuggestionField] = useState(null);
 

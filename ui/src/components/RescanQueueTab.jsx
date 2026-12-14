@@ -25,10 +25,10 @@ function requestTime(item) {
   return item.requestedAt ? formatTableDateTime(Date.parse(item.requestedAt)) : "—";
 }
 
-export default function RescanQueueTab({ warehouse, items, loadError, onOpenDetail }) {
+export default function RescanQueueTab({ initialStatus = "", warehouse, items, loadError, onOpenDetail }) {
   const columns = [...awbPieceColumns(warehouse), "Rescan", "Prioritas", "Waktu Pengajuan (WIB)"];
-  const [filters, setFilters] = useState(INITIAL_FILTERS);
-  const [applied, setApplied] = useState(INITIAL_FILTERS);
+  const [filters, setFilters] = useState(() => ({ ...INITIAL_FILTERS, status: initialStatus }));
+  const [applied, setApplied] = useState(() => ({ ...INITIAL_FILTERS, status: initialStatus }));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(AWB_PAGE_SIZES[0]);
   const [awbData, setAwbData] = useState({});
