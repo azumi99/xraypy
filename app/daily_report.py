@@ -1,6 +1,7 @@
 """Reconcile a day of X-ray captures with their flight manifests."""
 
 import asyncio
+import json
 import logging
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -35,6 +36,10 @@ COLUMNS = (
     ("ended", "WAKTU AKHIR", 23),
     ("duration", "DURASI", 15),
     ("notes", "KETERANGAN TIDAK XRAY", 32),
+    ("ceisa_submitted", "KOLI CEISA BERHASIL", 24),
+    ("ceisa_failed", "KOLI CEISA GAGAL", 22),
+    ("ceisa_response", "RESPONS CEISA TERAKHIR", 44),
+    ("ceisa_response_at", "WAKTU RESPONS CEISA", 24),
 )
 
 
@@ -81,6 +86,8 @@ def summarize(groups, captures, assignments):
         awb_scan = pieces_scan = pieces_total = pieces_unscanned = matched = 0
         complete_quantities = True
         first = last = None
+        submitted = failed = 0
+        latest_response = None
         for pair, expected in manifest.items():
             scanned = by_pair[key, pair]
             awb_scan += bool(scanned)
@@ -96,6 +103,30 @@ def summarize(groups, captures, assignments):
                 pieces_total += expected
                 pieces_unscanned += max(0, expected - len(scanned_parts))
             for item in scanned:
+                status = (item["status_ceisa"] or "").strip().upper()
+                submitted += status in ("SUBMITED", "SUBMITTED")
+                failed += status == "FAILED"
+                response = dict(item).get("ceisa_response")
+                if response:
+                    try:
+                        payload = json.loads(response) if isinstance(response, str) else response
+                    except (TypeError, ValueError):
+                        payload = None
+                    if isinstance(payload, dict):
+                        message = payload.get("message")
+                        response_at = payload.get("timestamp")
+                    else:
+                        message = response_at = None
+                    try:
+                        response_time = capture_timestamp(response_at) if isinstance(response_at, str) else None
+                    except ValueError:
+                        response_time = None
+                    priority = (response_time is not None, response_time or (capture_timestamp(item["created_at"]) if item["created_at"] else datetime.min.replace(tzinfo=UTC)), item["parcel_id"])
+                    if latest_response is None or priority > latest_response[0]:
+                        summary = message if isinstance(message, str) and message.strip() else (
+                            response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)
+                        )
+                        latest_response = priority, summary, response_at if response_time else None
                 timestamp = item["created_at"]
                 if not timestamp:
                     continue
@@ -109,6 +140,9 @@ def summarize(groups, captures, assignments):
             "pieces_total": pieces_total if complete_quantities else None,
             "pieces_unscanned": pieces_unscanned if complete_quantities else None,
             "pieces_scan": pieces_scan, "ceisa_matched": matched, "started": first, "ended": last,
+            "ceisa_submitted": submitted, "ceisa_failed": failed,
+            "ceisa_response": latest_response[1] if latest_response else None,
+            "ceisa_response_at": latest_response[2] if latest_response else None,
             "duration": int((last - first).total_seconds()) if first is not None else None, "notes": "",
         })
     return rows
@@ -161,12 +195,12 @@ def make_excel(rows, capture_from=None, warning=None, *, capture_to=None):
     for index, title in enumerate((
         "REKAPITULASI LAPORAN HARIAN HASIL PEMINDAIAN BARANG IMPOR", "PADA TPS",
     ), start=1):
-        sheet.merge_cells(start_row=index, start_column=1, end_row=index, end_column=15)
+        sheet.merge_cells(start_row=index, start_column=1, end_row=index, end_column=len(COLUMNS) + 1)
         cell = sheet.cell(index, 1, title)
         cell.font = Font(bold=True, size=14 if index == 1 else 11)
         cell.alignment = Alignment(horizontal="center")
     if capture_from is not None:
-        sheet.merge_cells("A3:O3")
+        sheet.merge_cells(start_row=3, start_column=1, end_row=3, end_column=len(COLUMNS) + 1)
         caption = f"Tanggal capture X-ray (WIB) {capture_from:%d-%m-%Y}"
         if capture_to is not None and capture_to != capture_from:
             caption += f" sampai {capture_to:%d-%m-%Y}"

@@ -39,7 +39,7 @@ async def test_daily_report_reconciles_captures_and_exports_typed_values(store, 
 
     workbook = load_workbook(BytesIO(make_excel([row], report_date)))
     sheet = workbook["Rekapitulasi Harian"]
-    assert sheet.max_column == 15
+    assert sheet.max_column == 19
     assert sheet["B6"].value == datetime(2026, 12, 1)
     assert sheet["C6"].value == "=TEST" and sheet["C6"].data_type == "s"
     assert sheet["D6"].value == "000123"
@@ -54,3 +54,15 @@ def test_capture_without_manifest_preserves_scan_counts():
     }], {})
     assert row["awb_scan"] == row["pieces_scan"] == row["ceisa_matched"] == 1
     assert row["date"] is None and row["awb_total"] is None and row["pieces_unscanned"] is None
+
+
+def test_daily_report_counts_ceisa_and_selects_latest_response():
+    capture = {"mawb": "M1", "hawb": "H1", "created_at": datetime(2026, 12, 1, tzinfo=UTC)}
+    row, = summarize(manifest_groups([]), [
+        {**capture, "part": 1, "parcel_id": 1, "status_ceisa": "SUBMITED",
+         "ceisa_response": '{"timestamp":"2026-12-01 09:00:00","message":"Berhasil"}'},
+        {**capture, "part": 2, "parcel_id": 2, "status_ceisa": "FAILED",
+         "ceisa_response": '{"timestamp":"2026-12-01 08:00:00","message":"Gagal"}'},
+    ], {})
+    assert (row["ceisa_submitted"], row["ceisa_failed"]) == (1, 1)
+    assert (row["ceisa_response"], row["ceisa_response_at"]) == ("Berhasil", "2026-12-01 09:00:00")

@@ -18,6 +18,8 @@ const COLUMNS = [
   ["awb_unscanned", "Jumlah AWB (Tidak Scan)"], ["pieces_unscanned", "Jumlah Koli (Tidak Scan)"],
   ["ceisa_matched", "Jumlah CEISA Matched"], ["started", "Waktu Mulai (WIB)"], ["ended", "Waktu Akhir (WIB)"],
   ["duration", "Durasi"], ["notes", "Keterangan Tidak X-ray"],
+  ["ceisa_submitted", "Koli CEISA Berhasil"], ["ceisa_failed", "Koli CEISA Gagal"],
+  ["ceisa_response", "Respons CEISA Terakhir"], ["ceisa_response_at", "Waktu Respons CEISA"],
 ];
 
 function todayInWib() {
@@ -136,10 +138,10 @@ export default function DailyReportTab() {
           {rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((row, index) => (
             <tr key={JSON.stringify([row.capture_date, row.date, row.flight, row.bc11])}>
               <td>{(page - 1) * PAGE_SIZE + index + 1}</td>
-              {COLUMNS.map(([key]) => <td key={key} className="whitespace-nowrap">{display(key, row[key])}</td>)}
+              {COLUMNS.map(([key]) => <td key={key} className={key === "ceisa_response" ? "min-w-64 whitespace-normal break-words" : "whitespace-nowrap"}>{display(key, row[key])}</td>)}
             </tr>
           ))}
-          {!rows.length && <tr><td colSpan={15} className="muted text-center !py-10">
+          {!rows.length && <tr><td colSpan={COLUMNS.length + 1} className="muted text-center !py-10">
             {loading ? "Memuat rekap…" : error ? "Rekap belum tersedia." : "Tidak ada capture X-ray pada rentang tanggal ini."}
           </td></tr>}
         </tbody>

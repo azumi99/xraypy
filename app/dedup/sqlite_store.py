@@ -1338,7 +1338,7 @@ class SqliteStore(IdentityStore):
         def lookup():
             with self._lock:
                 return self._connect().execute(
-                    """SELECT a.awb_number AS mawb, a.hawb_number AS hawb, a.part, a.status_ceisa,
+                    """SELECT a.awb_number AS mawb, a.hawb_number AS hawb, a.part, a.status_ceisa, a.ceisa_response,
                               p.id AS parcel_id, p.created_at
                        FROM parcel_identity p JOIN awb a ON a.parcel_id=p.id
                        WHERE p.created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'

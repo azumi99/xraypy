@@ -828,7 +828,7 @@ class PgVectorStore(IdentityStore):
 
     async def daily_xray_captures(self, start, end):
         return await self._run(
-            """SELECT a.awb_number AS mawb, a.hawb_number AS hawb, a.part, a.status_ceisa,
+            """SELECT a.awb_number AS mawb, a.hawb_number AS hawb, a.part, a.status_ceisa, a.ceisa_response,
                       p.id AS parcel_id, p.created_at
                FROM cv.parcel_identity p JOIN cv.awb a ON a.parcel_id=p.id
                WHERE p.created_at >= $1 AND p.created_at < $2
