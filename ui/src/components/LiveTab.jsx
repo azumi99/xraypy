@@ -102,8 +102,7 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
               className="grid grid-cols-2 rounded-lg border border-[var(--border)] p-1">
               {[["left_to_right", "Kiri → Kanan"], ["right_to_left", "Kanan → Kiri"]].map(([direction, label]) => (
                 <button key={direction} type="button" aria-pressed={captureDirection === direction}
-                  className={`rounded-md px-3 py-1.5 text-xs font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cta)] disabled:cursor-not-allowed disabled:opacity-60 ${captureDirection === direction
-                    ? "bg-[var(--cta)] text-black" : "text-[var(--text-muted)] hover:bg-[var(--bg-cream)]"}`}
+                  className="capture-direction-option rounded-md px-3 py-1.5 text-xs font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cta)] disabled:cursor-not-allowed"
                   disabled={!captureDirection || savingDirection || starting}
                   onClick={() => changeDirection(direction)}>{label}</button>
               ))}
