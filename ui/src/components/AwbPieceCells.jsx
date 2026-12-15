@@ -1,12 +1,14 @@
 import { StatusBadge } from "./Badge";
 import { formatTableDateTime } from "../tableDates";
 import { ceisaResponseTimestamp, formatCeisaResponse } from "../ceisaResponse";
+import { shipmentLabels } from "../shipmentLabels";
 
 export const CEISA_TIME_COLUMN = "Waktu Response CEISA";
 export function awbPieceColumns(warehouse) {
+  const labels = shipmentLabels(warehouse);
   return [
-    "#", "MAWB", "HAWB", warehouse === "cas" ? "BC11" : "Nomor AJU", "Pieces", "Tipe Shipment",
-    "Kode Gudang", "Origin", "Destination", "Status", "Waktu X-ray (WIB)", "STATUS CEISA",
+    "#", "MAWB", "HAWB", warehouse === "cas" ? "BC11" : "Nomor AJU", "Pieces", labels.clearanceType,
+    labels.pjtCode, "Origin", "Destination", "Status", "Waktu X-ray (WIB)", "STATUS CEISA",
     "CEISA Response", CEISA_TIME_COLUMN,
   ];
 }

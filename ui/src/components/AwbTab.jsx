@@ -11,10 +11,13 @@ import { useAwbDisplayStore } from "../store/awbDisplay";
 import { shouldRefreshAwbs } from "../awbEvents";
 import { groupManifestRequests } from "../manifestRequests";
 import { ceisaResponseSteps, ceisaResponseTimestamp, formatCeisaResponse, formatCeisaStep } from "../ceisaResponse";
+import { shipmentLabels } from "../shipmentLabels";
 
 const EMPTY_ITEMS = [];
-const FILTER_FIELDS = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", "Tipe Shipment"], ["flight", "Flight"], ["status_ceisa", "Status CEISA"]];
-const CAS_FILTER_FIELDS = [...FILTER_FIELDS, ["bc11", "BC11"]];
+const filterFieldsFor = (warehouse) => {
+  const fields = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", shipmentLabels(warehouse).clearanceType], ["flight", "Flight"], ["status_ceisa", "Status CEISA"]];
+  return warehouse === "cas" ? [...fields, ["bc11", "BC11"]] : fields;
+};
 const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", bc11: "", status_ceisa: "", from: "", to: "" };
 function captureRange(items) {
   let first = Infinity;
@@ -43,7 +46,8 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
   const showBc11 = warehouse === "cas";
   const pieceColumns = awbPieceColumns(warehouse);
   if (!readOnly) pieceColumns.splice(-1, 0, "Aksi");
-  const filterFields = showBc11 ? CAS_FILTER_FIELDS : FILTER_FIELDS;
+  const filterFields = filterFieldsFor(warehouse);
+  const labels = shipmentLabels(warehouse);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const grouped = useAwbDisplayStore((s) => s.grouped);
@@ -286,7 +290,7 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
         recordLabel="AWB" recordCount={result?.data.record_count ?? 0}
         groupCount={grouped ? result?.data.row_count ?? 0 : undefined}>
         <thead>
-          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>{showBc11 ? "BC11" : "Nomor AJU"}</th><th>Tipe Shipment</th><th>Kode Gudang</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
+          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>{showBc11 ? "BC11" : "Nomor AJU"}</th><th>{labels.clearanceType}</th><th>{labels.pjtCode}</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
           <tr>{pieceColumns.map((label) => <th key={label}>{label}</th>)}</tr>}
         </thead>
         <tbody>

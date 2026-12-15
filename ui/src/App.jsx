@@ -573,7 +573,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
           {activePath === "/labels" && (showingPrintGuide
             ? <PrintLabelGuide labelsPath={labelsPath} />
             : <LabelsTab printOnly={printOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
-          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} readOnly={readOnly || (printOnly && !user.pjt_code)} canDownloadTemplate={!readOnly} />}
+          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} warehouse={user.access} readOnly={readOnly || (printOnly && !user.pjt_code)} canDownloadTemplate={!readOnly} />}
           {admin && activePath === "/users" && <UsersTab />}
           {admin && excelImportPaths.includes(activePath) &&
             <ExcelImportHistory key={activePath} global importId={importDetailId} labelImport={activePath === "/label-import-history"}

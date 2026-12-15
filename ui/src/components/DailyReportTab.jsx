@@ -10,6 +10,8 @@ const PAGE_SIZE = 25;
 const FILTER_FIELDS = [
   ["from", "Dari Tanggal Capture X-ray (WIB)", "date"],
   ["to", "Sampai Tanggal Capture X-ray (WIB)", "date"],
+  ["flight_from", "Dari Tanggal Penerbangan", "date"],
+  ["flight_to", "Sampai Tanggal Penerbangan", "date"],
 ];
 const COLUMNS = [
   ["date", "Tanggal Penerbangan"], ["flight", "Flight No."], ["bc11", "No. BC 11"],
@@ -40,9 +42,18 @@ function display(key, value) {
   return value;
 }
 
-async function getReport({ from, to }, { signal, exportExcel = false } = {}) {
+export function reportQuery({ from, to, flight_from: flightFrom, flight_to: flightTo }) {
+  return new URLSearchParams({
+    capture_from: from, capture_to: to,
+    ...(flightFrom ? { flight_from: flightFrom } : {}), ...(flightTo ? { flight_to: flightTo } : {}),
+  });
+}
+
+const EMPTY_FLIGHTS = { flight_from: "", flight_to: "" };
+
+async function getReport(filters, { signal, exportExcel = false } = {}) {
   const route = exportExcel ? "/api/daily-report/export" : "/api/daily-report";
-  const response = await fetch(`${route}?${new URLSearchParams({ capture_from: from, capture_to: to })}`, { signal, cache: "no-store" });
+  const response = await fetch(`${route}?${reportQuery(filters)}`, { signal, cache: "no-store" });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(typeof body?.detail === "string" ? body.detail : "Rekap harian tidak dapat dimuat.");
@@ -56,10 +67,11 @@ async function getReport({ from, to }, { signal, exportExcel = false } = {}) {
 export default function DailyReportTab() {
   const [dates, setDates] = useState(() => {
     const today = todayInWib();
-    return { from: today, to: today };
+    return { from: today, to: today, ...EMPTY_FLIGHTS };
   });
   const [request, setRequest] = useState(dates);
   const invalidRange = Boolean(dates.from && dates.to && dates.from > dates.to);
+  const invalidFlightRange = Boolean(dates.flight_from && dates.flight_to && dates.flight_from > dates.flight_to);
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -96,7 +108,9 @@ export default function DailyReportTab() {
       const link = document.createElement("a");
       link.href = url;
       const period = request.from === request.to ? request.from : `${request.from}_sampai_${request.to}`;
-      link.download = `rekap-harian-xray-${period}.xlsx`;
+      const flights = [request.flight_from, request.flight_to].filter(Boolean);
+      const flightPeriod = flights.length ? `_penerbangan_${[...new Set(flights)].join("_sampai_")}` : "";
+      link.download = `rekap-harian-xray-${period}${flightPeriod}.xlsx`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
@@ -110,20 +124,22 @@ export default function DailyReportTab() {
     <TableFilterSection title="Filter Rekap Harian">
       <TableFilterForm fields={FILTER_FIELDS} values={dates}
         onChange={(field, value) => setDates((current) => ({ ...current, [field]: value }))}
-        applyDisabled={!dates.from || !dates.to || invalidRange} invalidNativeFields={invalidRange}
+        applyDisabled={!dates.from || !dates.to || invalidRange || invalidFlightRange} invalidNativeFields={invalidRange || invalidFlightRange}
         onApply={() => { setRequest({ ...dates }); setExportError(""); }}
         onReset={() => {
           const today = todayInWib();
-          const range = { from: today, to: today };
+          const range = { from: today, to: today, ...EMPTY_FLIGHTS };
           setDates(range);
           setRequest(range);
           setExportError("");
         }}
         actions={<TableActionButton
-          disabled={loading || exporting || Boolean(error) || dates.from !== request.from || dates.to !== request.to} onClick={exportExcel}>
+          disabled={loading || exporting || Boolean(error) || dates.from !== request.from || dates.to !== request.to
+            || dates.flight_from !== request.flight_from || dates.flight_to !== request.flight_to} onClick={exportExcel}>
           {exporting ? "Menyiapkan Excel…" : "Export Excel"}
         </TableActionButton>} />
       {invalidRange && <p className="text-bad mt-3 text-sm" role="alert">Tanggal sampai harus sama atau setelah tanggal dari.</p>}
+      {invalidFlightRange && <p className="text-bad mt-3 text-sm" role="alert">Tanggal penerbangan sampai harus sama atau setelah tanggal dari.</p>}
       {warning && <p className="muted mt-3 text-sm" role="status">{warning}</p>}
       {(error || exportError) && <p className="text-bad mt-3 text-sm" role="alert">{error || exportError}</p>}
     </TableFilterSection>
@@ -142,7 +158,9 @@ export default function DailyReportTab() {
             </tr>
           ))}
           {!rows.length && <tr><td colSpan={COLUMNS.length + 1} className="muted text-center !py-10">
-            {loading ? "Memuat rekap…" : error ? "Rekap belum tersedia." : "Tidak ada capture X-ray pada rentang tanggal ini."}
+            {loading ? "Memuat rekap…" : error ? "Rekap belum tersedia." : request.flight_from || request.flight_to
+              ? "Tidak ada penerbangan pada rentang tanggal ini yang di-capture dalam rentang tanggal capture X-ray."
+              : "Tidak ada capture X-ray pada rentang tanggal ini."}
           </td></tr>}
         </tbody>
       </PaginatedTable>

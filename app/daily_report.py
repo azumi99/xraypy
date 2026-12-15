@@ -1,7 +1,6 @@
 """Reconcile a day of X-ray captures with their flight manifests."""
 
 import asyncio
-import json
 import logging
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -14,6 +13,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from . import ceisa_response
 from .awb.manifest import fetch_captured_flight_manifest, manifest_flight, manifest_pair
 from .security import require_operator
 from .warehouse import current_warehouse
@@ -108,24 +108,13 @@ def summarize(groups, captures, assignments):
                 failed += status == "FAILED"
                 response = dict(item).get("ceisa_response")
                 if response:
+                    summary, response_at = ceisa_response.latest(response)
                     try:
-                        payload = json.loads(response) if isinstance(response, str) else response
-                    except (TypeError, ValueError):
-                        payload = None
-                    if isinstance(payload, dict):
-                        message = payload.get("message")
-                        response_at = payload.get("timestamp")
-                    else:
-                        message = response_at = None
-                    try:
-                        response_time = capture_timestamp(response_at) if isinstance(response_at, str) else None
+                        response_time = capture_timestamp(response_at) if response_at else None
                     except ValueError:
                         response_time = None
                     priority = (response_time is not None, response_time or (capture_timestamp(item["created_at"]) if item["created_at"] else datetime.min.replace(tzinfo=UTC)), item["parcel_id"])
                     if latest_response is None or priority > latest_response[0]:
-                        summary = message if isinstance(message, str) and message.strip() else (
-                            response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)
-                        )
                         latest_response = priority, summary, response_at if response_time else None
                 timestamp = item["created_at"]
                 if not timestamp:
@@ -169,7 +158,17 @@ def capture_period(capture_date, capture_from, capture_to):
     return capture_from, capture_to
 
 
-async def _report(request, capture_from: date, capture_to: date):
+def flight_period(flight_from, flight_to):
+    """Optional flight date range; one side alone filters a single day."""
+    if flight_from is None and flight_to is None:
+        return None
+    flight_from, flight_to = flight_from or flight_to, flight_to or flight_from
+    if flight_from > flight_to:
+        raise HTTPException(422, "Tanggal penerbangan sampai harus sama atau setelah tanggal dari.")
+    return flight_from, flight_to
+
+
+async def _report(request, capture_from: date, capture_to: date, flights: tuple[date, date] | None = None):
     start = datetime.combine(capture_from, datetime.min.time(), WIB)
     end = datetime.combine(capture_to + timedelta(days=1), datetime.min.time(), WIB)
     captures = await request.app.state.store.daily_xray_captures(start, end)
@@ -185,10 +184,12 @@ async def _report(request, capture_from: date, capture_to: date):
         warning = "Manifest sedang tidak dapat diakses. Rekap hanya menampilkan hasil capture X-ray."
         assignments, source = {}, []
     rows = await asyncio.to_thread(summarize_by_day, source, captures, assignments)
+    if flights is not None:
+        rows = [row for row in rows if row["date"] is not None and flights[0] <= row["date"] <= flights[1]]
     return {"items": rows, "warning": warning}
 
 
-def make_excel(rows, capture_from=None, warning=None, *, capture_to=None):
+def make_excel(rows, capture_from=None, warning=None, *, capture_to=None, flights=None):
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Rekapitulasi Harian"
@@ -204,6 +205,10 @@ def make_excel(rows, capture_from=None, warning=None, *, capture_to=None):
         caption = f"Tanggal capture X-ray (WIB) {capture_from:%d-%m-%Y}"
         if capture_to is not None and capture_to != capture_from:
             caption += f" sampai {capture_to:%d-%m-%Y}"
+        if flights is not None:
+            caption += f" · Tanggal penerbangan {flights[0]:%d-%m-%Y}"
+            if flights[1] != flights[0]:
+                caption += f" sampai {flights[1]:%d-%m-%Y}"
         sheet["A3"] = f"{caption} · {warning}" if warning else caption
         sheet["A3"].alignment = Alignment(horizontal="center")
     for column, width, title in [(1, 7, "NO"), *(
@@ -245,20 +250,26 @@ def make_excel(rows, capture_from=None, warning=None, *, capture_to=None):
 async def daily_report(
     request: Request, capture_date: date | None = None,
     capture_from: date | None = None, capture_to: date | None = None,
+    flight_from: date | None = None, flight_to: date | None = None,
 ):
     start, end = capture_period(capture_date, capture_from, capture_to)
-    return await _report(request, start, end)
+    return await _report(request, start, end, flight_period(flight_from, flight_to))
 
 
 @router.get("/export")
 async def export_daily_report(
     request: Request, capture_date: date | None = None,
     capture_from: date | None = None, capture_to: date | None = None,
+    flight_from: date | None = None, flight_to: date | None = None,
 ):
     start, end = capture_period(capture_date, capture_from, capture_to)
-    report = await _report(request, start, end)
-    payload = await asyncio.to_thread(make_excel, report["items"], start, report["warning"], capture_to=end)
+    flights = flight_period(flight_from, flight_to)
+    report = await _report(request, start, end, flights)
+    payload = await asyncio.to_thread(make_excel, report["items"], start, report["warning"], capture_to=end,
+                                      flights=flights)
     period = str(start) if start == end else f"{start}_sampai_{end}"
+    if flights is not None:
+        period += f"_penerbangan_{flights[0]}" + (f"_sampai_{flights[1]}" if flights[1] != flights[0] else "")
     return Response(
         payload, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="rekap-harian-xray-{period}.xlsx"', "Cache-Control": "no-store"},

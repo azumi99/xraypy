@@ -66,3 +66,47 @@ def test_daily_report_counts_ceisa_and_selects_latest_response():
     ], {})
     assert (row["ceisa_submitted"], row["ceisa_failed"]) == (1, 1)
     assert (row["ceisa_response"], row["ceisa_response_at"]) == ("Berhasil", "2026-12-01 09:00:00")
+
+
+async def test_daily_report_filters_by_flight_date_range_and_labels_the_export(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    from fastapi import HTTPException
+
+    from app import daily_report
+
+    rows = [{"date": date(2026, 12, 14), "flight": "GA1"}, {"date": date(2026, 12, 13), "flight": "GA2"},
+            {"date": date(2026, 12, 11), "flight": "GA3"}, {"date": None, "flight": "Manifest belum tersedia"}]
+
+    async def captures(start, end):
+        return [{"mawb": "M1", "hawb": "H1"}]
+
+    async def manifest(warehouse, pairs):
+        return {}, []
+
+    monkeypatch.setattr(daily_report, "fetch_captured_flight_manifest", manifest)
+    monkeypatch.setattr(daily_report, "summarize_by_day", lambda *args: list(rows))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(store=SimpleNamespace(daily_xray_captures=captures))))
+    capture = (date(2026, 12, 14), date(2026, 12, 14))
+
+    async def flights(flight_from, flight_to):
+        report = await daily_report._report(request, *capture, daily_report.flight_period(flight_from, flight_to))
+        return [row["flight"] for row in report["items"]]
+
+    token = warehouse_context.set("cas")
+    try:
+        assert await flights(None, None) == ["GA1", "GA2", "GA3", "Manifest belum tersedia"]
+        assert await flights(date(2026, 12, 12), date(2026, 12, 14)) == ["GA1", "GA2"]
+        assert await flights(date(2026, 12, 13), None) == ["GA2"]
+        assert await flights(None, date(2026, 12, 11)) == ["GA3"]
+    finally:
+        warehouse_context.reset(token)
+    with pytest.raises(HTTPException):
+        daily_report.flight_period(date(2026, 12, 14), date(2026, 12, 13))
+
+    def caption(flights):
+        workbook = load_workbook(BytesIO(make_excel([], date(2026, 12, 14), flights=flights)))
+        return workbook["Rekapitulasi Harian"]["A3"].value
+    assert caption((date(2026, 12, 12), date(2026, 12, 14))).endswith("· Tanggal penerbangan 12-12-2026 sampai 14-12-2026")
+    assert caption((date(2026, 12, 14), date(2026, 12, 14))).endswith("· Tanggal penerbangan 14-12-2026")

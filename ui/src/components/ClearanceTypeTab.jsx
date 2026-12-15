@@ -8,21 +8,24 @@ import SuccessToast from "./SuccessToast";
 import ExpandRowButton from "./ExpandRowButton";
 import SuggestionFilter from "./SuggestionFilter";
 import TableActionButton from "./TableActionButton";
+import { shipmentLabels } from "../shipmentLabels";
 
 const columns = [
   ["mawb", "MAWB"],
   ["tglawb", "Tgl AWB"],
   ["hawb", "HAWB"],
   ["nomor_aju", "Nomor AJU"],
-  ["clearance_type", "Tipe Shipment"],
-  ["pjt_code", "Kode Gudang"],
+  ["clearance_type", "Clearance Type"],
+  ["pjt_code", "Kode PJT"],
 ];
 const initialFilters = Object.fromEntries(columns.map(([key]) => [key, ""]));
 const pageSize = 20;
 const displayValue = (row, key) => key === "tglawb" ? formatTableDate(row[key]) : row[key];
 const rowKey = (row) => JSON.stringify([row.mawb, row.hawb]);
 
-export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate = !readOnly }) {
+export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate = !readOnly, warehouse }) {
+  const labels = shipmentLabels(warehouse);
+  const columnLabel = (key, label) => ({ clearance_type: labels.clearanceType, pjt_code: labels.pjtCode })[key] ?? label;
   const fileInput = useRef(null);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -203,7 +206,7 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
       <TableFilterForm applyLabel="Terapkan Filter" onApply={() => { setAppliedFilters(filters); setPage(1); }}
         onReset={() => { setFilters(initialFilters); setAppliedFilters(initialFilters); setPage(1); }}>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {columns.map(([key, label]) => <SuggestionFilter key={key} label={label}
+          {columns.map(([key, label]) => <SuggestionFilter key={key} label={columnLabel(key, label)}
             value={filters[key]} options={suggestions[key]}
             onChange={(value) => setFilters((current) => ({ ...current, [key]: value }))} />)}
         </div>
@@ -221,7 +224,7 @@ export default function ClearanceTypeTab({ readOnly = false, canDownloadTemplate
           <thead><tr>
             {!readOnly ? <th scope="col">{selectionBox(filteredRows, "Pilih semua data hasil filter")}</th>
               : grouped && <th scope="col" aria-label="Rincian grup" />}
-            {columns.map(([key, label]) => <th scope="col" key={key}>{label}</th>)}
+            {columns.map(([key, label]) => <th scope="col" key={key}>{columnLabel(key, label)}</th>)}
             {!readOnly && <th scope="col">Aksi</th>}
           </tr></thead>
           <tbody>
