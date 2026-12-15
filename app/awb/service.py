@@ -40,15 +40,20 @@ class AwbService:
         total: int | None = None,
         *,
         qr_scanned: bool = False,
+        machine_id: str | None = None,
     ) -> AwbRecord:
         record = await self._store.insert_awb(
-            awb_number.strip(), batch_id, hawb_number, part, total, qr_scanned=qr_scanned
+            awb_number.strip(), batch_id, hawb_number, part, total, qr_scanned=qr_scanned, machine_id=machine_id,
         )
-        logger.info("AWB inserted: %s (id=%d)", record.awb_number, record.id)
+        logger.info("AWB inserted: %s (id=%d, machine=%s)", record.awb_number, record.id, machine_id)
         return record
 
-    async def waiting(self) -> list[AwbRecord]:
-        return await self._store.list_awbs("WAITING")
+    async def waiting(self, machine_id: str | None = None) -> list[AwbRecord]:
+        items = await self._store.list_awbs("WAITING")
+        if machine_id is None:
+            return items
+        # Same rule as pairing: rows without a machine predate per-machine queues.
+        return [item for item in items if item.machine_id in (None, machine_id)]
 
     async def all(self, status: str | None = None) -> list[AwbRecord]:
         return await self._store.list_awbs(status)

@@ -511,13 +511,15 @@ class PgVectorStore(IdentityStore):
         duplicate_of: int | None = None,
         review_reason: str | None = None,
         device_name: str | None = None,
+        machine_id: str | None = None,
     ) -> IdentityRecord:
         row = await self._runrow(
             """
             INSERT INTO cv.parcel_identity
                 (batch_id, track_id, status, duplicate_of, sim_score, review_reason,
-                 model_name, model_version, area, aspect_ratio, hu_moments, crop_ref, embedding, device_name)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                 model_name, model_version, area, aspect_ratio, hu_moments, crop_ref, embedding, device_name,
+                 machine_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
             RETURNING id
             """,
             batch_id,
@@ -534,6 +536,7 @@ class PgVectorStore(IdentityStore):
             crop_ref,
             embedding,
             device_name,
+            machine_id,
         )
         assert row is not None
         rec = await self.get(row["id"])
@@ -576,6 +579,7 @@ class PgVectorStore(IdentityStore):
         crop_ref_side: str | None = None,
         rescan_awb_id: int | None = None,
         device_name: str | None = None,
+        machine_id: str | None = None,
     ) -> tuple[IdentityRecord, AwbRecord | None]:
         assert self._pool is not None
         async with self._pool.acquire() as conn:
@@ -599,8 +603,9 @@ class PgVectorStore(IdentityStore):
                     """
                     INSERT INTO cv.parcel_identity
                         (batch_id, track_id, idx, status, sim_score, model_name, model_version,
-                         area, aspect_ratio, hu_moments, crop_ref, embedding, crop_ref_side, device_name)
-                    VALUES ($1,$2,$3,'NEW',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+                         area, aspect_ratio, hu_moments, crop_ref, embedding, crop_ref_side, device_name,
+                         machine_id)
+                    VALUES ($1,$2,$3,'NEW',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
                     RETURNING id
                     """,
                     batch_id,
@@ -616,8 +621,9 @@ class PgVectorStore(IdentityStore):
                     embedding,
                     crop_ref_side,
                     device_name,
+                    machine_id,
                 )
-                awb = await self._pair_next_awb_conn(conn, row["id"], batch_id, rescan_awb_id)
+                awb = await self._pair_next_awb_conn(conn, row["id"], batch_id, rescan_awb_id, machine_id)
                 if (require_awb or rescan_awb_id is not None) and awb is None:
                     raise AwbRequiredError("no WAITING AWB available for NEW parcel")
                 rec = await self._get_in_conn(conn, row["id"])
@@ -631,7 +637,9 @@ class PgVectorStore(IdentityStore):
     @staticmethod
     async def _pair_next_awb_conn(
         conn: asyncpg.Connection, parcel_id: int, batch_id: str, rescan_awb_id: int | None = None,
+        machine_id: str | None = None,
     ) -> AwbRecord | None:
+        # A machine pairs only from its own queue; NULL rows predate per-machine queues.
         row = await conn.fetchrow(
             """
             UPDATE cv.awb SET status='PAIRED', parcel_id=$1, paired_at=now(),
@@ -640,15 +648,17 @@ class PgVectorStore(IdentityStore):
             WHERE id = (
                 SELECT id FROM cv.awb
                 WHERE status IN ('WAITING', 'REWAITING') AND (batch_id IS NULL OR batch_id=$2)
+                  AND ($4::text IS NULL OR machine_id IS NULL OR machine_id=$4)
                 ORDER BY COALESCE(rescan_queued_at, created_at), id
                 LIMIT 1
                 FOR UPDATE
             ) AND ($3::bigint IS NULL OR (id=$3 AND status='REWAITING'))
-            RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response
+            RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response, machine_id
             """,
             parcel_id,
             batch_id,
             rescan_awb_id,
+            machine_id,
         )
         if row is not None:
             await conn.execute("UPDATE cv.parcel_identity SET awb_id=NULL WHERE awb_id=$1 AND id<>$2",
@@ -664,7 +674,8 @@ class PgVectorStore(IdentityStore):
             conn = _WarehouseConnection(conn)
             async with conn.transaction():
                 rec_row = await conn.fetchrow(
-                    "SELECT batch_id, review_reason FROM cv.parcel_identity WHERE id=$1 AND status='REVIEW' FOR UPDATE", identity_id
+                    "SELECT batch_id, review_reason, machine_id FROM cv.parcel_identity"
+                    " WHERE id=$1 AND status='REVIEW' FOR UPDATE", identity_id
                 )
                 if rec_row is None:
                     raise KeyError(f"identity {identity_id} not found")
@@ -680,7 +691,8 @@ class PgVectorStore(IdentityStore):
                     idx,
                 )
                 guarded = (rec_row["review_reason"] or "").startswith("SELECTED_CAPTURE_")
-                awb = None if guarded else await self._pair_next_awb_conn(conn, identity_id, batch_id)
+                awb = None if guarded else await self._pair_next_awb_conn(
+                    conn, identity_id, batch_id, machine_id=rec_row["machine_id"])
                 if require_awb and awb is None and not guarded:
                     raise AwbRequiredError("no WAITING AWB available for promoted parcel")
                 await conn.execute(
@@ -790,12 +802,13 @@ class PgVectorStore(IdentityStore):
         total: int | None = None,
         *,
         qr_scanned: bool = False,
+        machine_id: str | None = None,
     ) -> AwbRecord:
         row = await self._runrow(
             """
-            INSERT INTO cv.awb (awb_number, batch_id, hawb_number, part, total, timecreated)
-            VALUES ($1,$2,$3,$4,$5,CASE WHEN $6::boolean THEN now() ELSE NULL END)
-            RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response
+            INSERT INTO cv.awb (awb_number, batch_id, hawb_number, part, total, timecreated, machine_id)
+            VALUES ($1,$2,$3,$4,$5,CASE WHEN $6::boolean THEN now() ELSE NULL END,$7)
+            RETURNING id, awb_number, batch_id, status, parcel_id, created_at, hawb_number, part, total, label_photo_ref, timecreated, status_ceisa, ceisa_response, machine_id
             """,
             awb_number,
             batch_id,
@@ -803,6 +816,7 @@ class PgVectorStore(IdentityStore):
             part,
             total,
             qr_scanned,
+            machine_id,
         )
         return _map_awb(row)
 
@@ -864,11 +878,12 @@ class PgVectorStore(IdentityStore):
         )
         return [dict(row) for row in rows]
 
-    async def queue_awb_rescan(self, awb_id, requested_at):
+    async def queue_awb_rescan(self, awb_id, requested_at, machine_id=None):
         row = await self._runrow(
-            """UPDATE cv.awb SET status='REWAITING', rescan_queued_at=now(), batch_id=NULL
+            """UPDATE cv.awb SET status='REWAITING', rescan_queued_at=now(), batch_id=NULL,
+                      machine_id=COALESCE($3, machine_id)
                WHERE id=$1 AND status='RESCAN' AND rescan_requested_at=$2 RETURNING *""",
-            awb_id, requested_at,
+            awb_id, requested_at, machine_id,
         )
         return _map_awb(row) if row is not None else None
 
@@ -972,4 +987,5 @@ def _map_awb(row) -> AwbRecord:
         rescan_notes=row.get("rescan_notes"),
         rescan_priority=row.get("rescan_priority"),
         rescan_reason=row.get("rescan_reason"),
+        machine_id=row.get("machine_id"),
     )

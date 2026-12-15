@@ -255,10 +255,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 auth_path = path.startswith("/api/auth/")
                 read_only = request.method in ("GET", "HEAD") and (
                     path.startswith("/crops/")
-                    or path in {"/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/rescans",
+                    or path in {"/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/rescans", "/api/awb/machines",
                                 "/api/session/state", "/api/session/batches",
                                 "/api/sync/status", "/api/sync/photo", "/api/labels", "/api/labels/template"}
-                    or (path == "/api/awb/waiting" and "/live" in allowed_menus(user))
+                    or (path in ("/api/awb/waiting", "/api/live-monitor/machines") and "/live" in allowed_menus(user))
                     or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest)?", path)
                 )
                 allowed_post = request.method == "POST" and (

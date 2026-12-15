@@ -3,21 +3,27 @@
 import asyncio
 import hmac
 import logging
-from typing import Literal
+import time
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from pydantic import StringConstraints
 
 from .menu_access import allowed_menus
 from .security import current_session_user, same_origin, session_claims
+from .xray_machines import LEGACY_MACHINE, warehouse_machines
 
 router = APIRouter(prefix="/live-monitor")
 logger = logging.getLogger(__name__)
 MEDIA_MTX = "http://127.0.0.1:8889"
 View = Literal["top", "side"]
 Warehouse = Literal["cas", "bgd"]
+MachineId = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9][A-Z0-9_-]{0,31}$")]
+THUMB_INTERVAL = 1.0
 MAX_FRAME_BYTES = 512 * 1024
 FRAME_EXPIRY = 8
 PUBLISH_IDLE_TIMEOUT = 15
@@ -28,20 +34,26 @@ class Preview:
     def __init__(self):
         self.frame = b""
         self.received_at = 0.0
+        self.received_wall = 0.0
+        self.owner = None
         self.changed = asyncio.Event()
 
     def update(self, frame: bytes):
         self.frame = frame
         self.received_at = asyncio.get_running_loop().time()
+        self.received_wall = time.time()
         self.changed.set()
         self.changed = asyncio.Event()
 
+    def fresh(self) -> bool:
+        return bool(self.frame) and asyncio.get_running_loop().time() - self.received_at < FRAME_EXPIRY
 
-def _preview(ws, warehouse, view):
-    state = ws.app.state
+
+def _preview(connection, warehouse, machine_id, view):
+    state = connection.app.state
     if not hasattr(state, "live_previews"):
         state.live_previews = {}
-    key = (warehouse, view)
+    key = (warehouse, machine_id, view)
     if key not in state.live_previews:
         state.live_previews[key] = Preview()
     return state.live_previews[key]
@@ -53,12 +65,37 @@ def _publisher_authorized(connection, warehouse):
     return len(token) >= 32 and hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode())
 
 
+async def _known_machine(connection, warehouse, machine_id) -> bool:
+    store = getattr(connection.app.state, "store", None)
+    if store is None:
+        return machine_id == LEGACY_MACHINE
+    machines = await warehouse_machines(store, warehouse)
+    return any(machine["machine_id"] == machine_id for machine in machines)
+
+
 @router.websocket("/frames/publish/{warehouse}/{view}")
-async def publish_frames(ws: WebSocket, warehouse: Warehouse, view: View):
+async def publish_legacy_frames(ws: WebSocket, warehouse: Warehouse, view: View):
+    # Hosts released before per-machine streams publish as the built-in machine.
+    await publish_frames(ws, warehouse, LEGACY_MACHINE, view)
+
+
+@router.websocket("/frames/publish/{warehouse}/{machine_id}/{view}")
+async def publish_frames(ws: WebSocket, warehouse: Warehouse, machine_id: MachineId, view: View):
     if ws.app.state.settings.live_mirror.mode != "monitor" or not _publisher_authorized(ws, warehouse):
         await ws.close(code=1008)
         return
-    preview = _preview(ws, warehouse, view)
+    if not await _known_machine(ws, warehouse, machine_id):
+        logger.warning("Live Monitor publisher rejected: unknown machine %s/%s", warehouse, machine_id)
+        await ws.close(code=4404)
+        return
+    preview = _preview(ws, warehouse, machine_id, view)
+    if preview.owner is not None and preview.fresh():
+        # Another host is streaming this machine; two hosts must not share one machine profile.
+        logger.warning("Live Monitor publisher rejected: %s/%s/%s already streaming", warehouse, machine_id, view)
+        await ws.close(code=4409)
+        return
+    owner = object()
+    preview.owner = owner
     await ws.accept()
     frames = 0
     reason = "connection ended"
@@ -72,6 +109,10 @@ async def publish_frames(ws: WebSocket, warehouse: Warehouse, view: View):
                 return
             if message["type"] == "websocket.disconnect":
                 reason = f"peer disconnected ({message.get('code', 1005)})"
+                return
+            if preview.owner is not owner:
+                reason = "replaced by a newer publisher"
+                await ws.close(code=4409)
                 return
             frame = message.get("bytes") or b""
             if len(frame) > MAX_FRAME_BYTES or not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
@@ -89,17 +130,34 @@ async def publish_frames(ws: WebSocket, warehouse: Warehouse, view: View):
     except WebSocketDisconnect as exc:
         reason = f"peer disconnected ({exc.code})"
     finally:
-        logger.info("Live Monitor publisher %s/%s closed after %d frames: %s", warehouse, view, frames, reason)
+        if preview.owner is owner:
+            preview.owner = None
+        logger.info("Live Monitor publisher %s/%s/%s closed after %d frames: %s",
+                    warehouse, machine_id, view, frames, reason)
+
+
+async def _live_user(connection):
+    config = connection.app.state.settings.live_mirror
+    if config.mode != "monitor" or not same_origin(connection):
+        return None
+    user = await current_session_user(connection, session_claims(connection))
+    return user if user and "/live" in allowed_menus(user) else None
 
 
 @router.websocket("/frames/watch/{view}")
-async def watch_frames(ws: WebSocket, view: View):
-    config = ws.app.state.settings.live_mirror
-    user = await current_session_user(ws, session_claims(ws)) if config.mode == "monitor" and same_origin(ws) else None
-    if not user or "/live" not in allowed_menus(user):
+async def watch_legacy_frames(ws: WebSocket, view: View):
+    await watch_frames(ws, LEGACY_MACHINE, view)
+
+
+@router.websocket("/frames/watch/{machine_id}/{view}")
+async def watch_frames(ws: WebSocket, machine_id: MachineId, view: View, mode: Literal["full", "thumb"] = "full"):
+    user = await _live_user(ws)
+    if not user:
         await ws.close(code=1008)
         return
-    preview = _preview(ws, user["access"], view)
+    preview = _preview(ws, user["access"], machine_id, view)
+    # Grid thumbnails refresh about once per second to keep many machines affordable.
+    interval = THUMB_INTERVAL if mode == "thumb" else 0
     loop = asyncio.get_running_loop()
     check_at = loop.time() + 5
     previous = None
@@ -112,7 +170,7 @@ async def watch_frames(ws: WebSocket, view: View):
                     await ws.close(code=1008)
                     return
                 check_at = loop.time() + 5
-            frame = preview.frame if loop.time() - preview.received_at < FRAME_EXPIRY else b""
+            frame = preview.frame if preview.fresh() else b""
             if frame is previous:
                 try:
                     await asyncio.wait_for(preview.changed.wait(), 1)
@@ -120,15 +178,53 @@ async def watch_frames(ws: WebSocket, view: View):
                 except TimeoutError:
                     if frame:
                         continue
+            sent_at = loop.time()
             await asyncio.wait_for(ws.send_bytes(frame), MESSAGE_TIMEOUT)
             if await asyncio.wait_for(ws.receive_text(), MESSAGE_TIMEOUT) != "ok":
                 await ws.close(code=1008)
                 return
             previous = frame
+            if interval:
+                await asyncio.sleep(max(0, interval - (loop.time() - sent_at)))
     except WebSocketDisconnect:
         pass
     except TimeoutError:
         await ws.close(code=1001)
+
+
+@router.get("/machines")
+async def live_machines(request: Request):
+    """Machines of the viewer's warehouse with their stream and queue state."""
+    user = await current_session_user(request, session_claims(request))
+    if not user or "/live" not in allowed_menus(user):
+        raise HTTPException(403, "Live Monitor access required")
+    warehouse = user["access"]
+    state = request.app.state
+    machines = await warehouse_machines(state.store, warehouse)
+    waiting = {}
+    try:
+        for awb in await state.store.list_awbs("WAITING"):
+            waiting[awb.machine_id] = waiting.get(awb.machine_id, 0) + 1
+    except Exception:  # noqa: BLE001 — stream status stays useful while the store is down
+        logger.exception("Live Monitor queue counts unavailable")
+        waiting = None
+    previews = getattr(state, "live_previews", {})
+    items = []
+    for machine in machines:
+        views = {view: previews.get((warehouse, machine["machine_id"], view)) for view in ("top", "side")}
+        live = any(preview is not None and preview.fresh() for preview in views.values())
+        last = max((preview.received_wall for preview in views.values() if preview is not None), default=0)
+        items.append({
+            **machine,
+            "status": "live" if live else "offline",
+            "last_frame_at": last or None,
+            "waiting": None if waiting is None else waiting.get(machine["machine_id"], 0),
+        })
+    if waiting is not None and waiting.get(None):
+        # Entries queued before per-machine queues can still pair with any machine.
+        for item in items:
+            item["waiting_unassigned"] = waiting[None]
+    return JSONResponse({"warehouse": warehouse, "items": items}, headers={"Cache-Control": "no-store"})
 
 
 def _session_signature(request, prefix, owner, resource):

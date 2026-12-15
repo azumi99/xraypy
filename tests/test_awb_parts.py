@@ -229,7 +229,7 @@ async def test_postgres_insert_list_and_label_sql(settings, monkeypatch, site):
         warehouse_context.reset(token)
     insert, listing, filtered, lookup = [call.args for call in conn.fetch.call_args_list]
     assert f"INSERT INTO cv.awb_{site}" in insert[0]
-    assert insert[1:] == ("MASTER", None, "HOUSE", 2, 5, False)
+    assert insert[1:] == ("MASTER", None, "HOUSE", 2, 5, False, None)
     assert "timecreated" in insert[0]
     assert "hawb_number, part, total" in insert[0].split("RETURNING")[1]
     assert f"SELECT * FROM cv.awb_{site}" in listing[0]
@@ -260,7 +260,7 @@ async def test_postgres_qr_timestamp_insert(settings, monkeypatch, site):
     query, *args = conn.fetch.call_args.args
     assert f"INSERT INTO cv.awb_{site}" in query
     assert "CASE WHEN $6::boolean THEN now() ELSE NULL END" in query
-    assert args[-1] is True and result.timecreated == timestamp
+    assert tuple(args[-2:]) == (True, None) and result.timecreated == timestamp
 
 
 @pytest.mark.parametrize("site", ["bgd", "cas"])

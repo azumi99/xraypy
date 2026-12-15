@@ -136,7 +136,8 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
         </div>
       </section>
 
-      <ScanQueue warehouse={warehouse} visible={visible} onEvent={onEvent} connected={connected}
+      <ScanQueue warehouse={warehouse} machineId={session?.machine_id ?? hostMachine?.id} visible={visible}
+        onEvent={onEvent} connected={connected}
         waitingEventsAvailable={waitingEventsAvailable} />
     </div>
   );

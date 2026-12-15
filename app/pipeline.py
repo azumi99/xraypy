@@ -286,7 +286,8 @@ class Pipeline:
         if self._settings.live_mirror.mode == "publish":
             from .live_publisher import LivePublisher
 
-            self._live_publisher = LivePublisher(self._settings.live_mirror, current_warehouse(), self)
+            self._live_publisher = LivePublisher(self._settings.live_mirror, current_warehouse(), self,
+                                                 machine_id=self.session.machine_id)
             try:
                 self._live_publisher.start()
             except Exception:
@@ -430,6 +431,7 @@ class Pipeline:
     ) -> None:
         batch_id = self.session.batch_id or "no-batch"
         device_name = self.session.machine_name
+        machine_id = self.session.machine_id
         s = self._settings.strip
         try:
             bgra, _polygon = await asyncio.to_thread(
@@ -470,6 +472,7 @@ class Pipeline:
                 crop_bgra=bgra,
                 crop_ref=crop_rel,
                 device_name=device_name,
+                machine_id=machine_id,
             )
         except Exception:  # noqa: BLE001 — absolute last resort
             logger.exception("dedup decision crashed for seq %d", parcel.seq)
@@ -1176,6 +1179,7 @@ class Pipeline:
 
     async def _handle_track_parcel(self, det, frame, side, batch_id) -> None:
         device_name = self.session.machine_name if batch_id == self.session.batch_id else None
+        machine_id = self.session.machine_id if batch_id == self.session.batch_id else None
         """Crop original pixels around the parcel, then run dedup and AWB pairing."""
         batch_id = batch_id or "no-batch"
         x1, y1, x2, y2 = det.bbox
@@ -1224,6 +1228,7 @@ class Pipeline:
                 crop_ref=crop_rel,
                 crop_ref_side=side_ref,
                 device_name=device_name,
+                machine_id=machine_id,
             )
         except Exception:  # noqa: BLE001
             logger.exception("dedup decision crashed for parcel %s", det.parcel_id)

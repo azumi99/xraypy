@@ -45,7 +45,7 @@ def page_allowed(path, menus):
 
 def api_allowed(path, method, menus):
     allowed = set(menus)
-    if path.startswith("/api/live-monitor/watch/"):
+    if path.startswith("/api/live-monitor/watch/") or path == "/api/live-monitor/machines":
         return "/live" in allowed
     if path.startswith("/api/auth/"):
         return True
@@ -72,6 +72,8 @@ def api_allowed(path, method, menus):
         return "/awb" in allowed
     if path == "/api/awb/waiting":
         return "/live" in allowed
+    if path == "/api/awb/machines":
+        return bool(allowed & {"/awb", "/live"})
     if (path == "/api/awb" and method in ("GET", "HEAD")) or (
         path.startswith("/api/awb/") and path.endswith("/manifest")
     ):
@@ -109,7 +111,7 @@ def granted_read_allowed(path, method, user):
     return (
         path.startswith("/crops/")
         or path in {
-            "/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent",
+            "/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent", "/api/awb/machines",
             "/api/session/state", "/api/session/batches", "/api/sync/status", "/api/sync/photo",
             "/api/clearance-types", "/api/daily-report", "/api/daily-report/export",
         }

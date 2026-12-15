@@ -353,8 +353,12 @@ class SqliteStore(IdentityStore):
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN crop_ref_side TEXT")
                     if "device_name" not in cols:
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN device_name TEXT")
+                    if "machine_id" not in cols:
+                        raw.execute(f"ALTER TABLE {table} ADD COLUMN machine_id TEXT")
                 for table in ("awb_bgd", "awb_cas"):
                     cols = {r[1] for r in raw.execute(f"PRAGMA table_info({table})")}
+                    if "machine_id" not in cols:
+                        raw.execute(f"ALTER TABLE {table} ADD COLUMN machine_id TEXT")
                     if "hawb_number" not in cols:
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN hawb_number TEXT")
                     if "part" not in cols:
@@ -1036,6 +1040,7 @@ class SqliteStore(IdentityStore):
         duplicate_of: int | None = None,
         review_reason: str | None = None,
         device_name: str | None = None,
+        machine_id: str | None = None,
     ) -> IdentityRecord:
         return await asyncio.to_thread(
             self._insert_identity_sync,
@@ -1051,6 +1056,7 @@ class SqliteStore(IdentityStore):
             duplicate_of=duplicate_of,
             review_reason=review_reason,
             device_name=device_name,
+            machine_id=machine_id,
         )
 
     def _insert_identity_sync(
@@ -1068,6 +1074,7 @@ class SqliteStore(IdentityStore):
         duplicate_of: int | None,
         review_reason: str | None,
         device_name: str | None = None,
+        machine_id: str | None = None,
     ) -> IdentityRecord:
         with self._lock:
             conn = self._connect()
@@ -1079,8 +1086,9 @@ class SqliteStore(IdentityStore):
                     """
                     INSERT INTO parcel_identity
                         (id, batch_id, track_id, status, duplicate_of, sim_score, review_reason,
-                         model_name, model_version, area, aspect_ratio, hu_moments, crop_ref, created_at, device_name)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                         model_name, model_version, area, aspect_ratio, hu_moments, crop_ref, created_at, device_name,
+                         machine_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         self._next_identity_id(), batch_id,
@@ -1097,6 +1105,7 @@ class SqliteStore(IdentityStore):
                         crop_ref,
                         self._now(),
                         device_name,
+                        machine_id,
                     ),
                 )
                 identity_id = cur.lastrowid
@@ -1128,11 +1137,14 @@ class SqliteStore(IdentityStore):
 
     def _pair_next_awb_sync(
         self, conn: sqlite3.Connection, parcel_id: int, batch_id: str, rescan_awb_id: int | None = None,
+        machine_id: str | None = None,
     ) -> AwbRecord | None:
+        # A machine pairs only from its own queue; NULL rows predate per-machine queues.
         row = conn.execute(
             "SELECT id, status FROM awb WHERE status IN ('WAITING', 'REWAITING') AND (batch_id IS NULL OR batch_id=?)"
+            " AND (? IS NULL OR machine_id IS NULL OR machine_id=?)"
             " ORDER BY COALESCE(rescan_queued_at, created_at), id LIMIT 1",
-            (batch_id,),
+            (batch_id, machine_id, machine_id),
         ).fetchone()
         if row is None or (rescan_awb_id is not None and (row["id"], row["status"]) != (rescan_awb_id, "REWAITING")):
             return None
@@ -1164,8 +1176,9 @@ class SqliteStore(IdentityStore):
                     """
                     INSERT INTO parcel_identity
                         (id, batch_id, track_id, idx, status, sim_score, model_name, model_version,
-                         area, aspect_ratio, hu_moments, crop_ref, created_at, crop_ref_side, device_name)
-                    VALUES (?,?,?,?,'NEW',?,?,?,?,?,?,?,?,?,?)
+                         area, aspect_ratio, hu_moments, crop_ref, created_at, crop_ref_side, device_name,
+                         machine_id)
+                    VALUES (?,?,?,?,'NEW',?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         self._next_identity_id(), kw["batch_id"],
@@ -1181,6 +1194,7 @@ class SqliteStore(IdentityStore):
                         self._now(),
                         kw.get("crop_ref_side"),
                         kw.get("device_name"),
+                        kw.get("machine_id"),
                     ),
                 )
                 identity_id = cur.lastrowid
@@ -1194,7 +1208,8 @@ class SqliteStore(IdentityStore):
                         kw["embedding"].astype(np.float32).tobytes(),
                     ),
                 )
-                awb = self._pair_next_awb_sync(conn, identity_id, kw["batch_id"], kw.get("rescan_awb_id"))
+                awb = self._pair_next_awb_sync(
+                    conn, identity_id, kw["batch_id"], kw.get("rescan_awb_id"), kw.get("machine_id"))
                 if (kw["require_awb"] or kw.get("rescan_awb_id") is not None) and awb is None:
                     raise AwbRequiredError("no WAITING AWB available for NEW parcel")
                 conn.commit()
@@ -1217,7 +1232,10 @@ class SqliteStore(IdentityStore):
     def _promote_sync(self, identity_id: int, require_awb: bool) -> tuple[IdentityRecord, AwbRecord | None]:
         with self._lock:
             conn = self._connect()
-            row = conn.execute("SELECT batch_id, review_reason FROM parcel_identity WHERE id=? AND status='REVIEW'", (identity_id,)).fetchone()
+            row = conn.execute(
+                "SELECT batch_id, review_reason, machine_id FROM parcel_identity WHERE id=? AND status='REVIEW'",
+                (identity_id,),
+            ).fetchone()
             if row is None:
                 raise KeyError(f"identity {identity_id} not found")
             idx = self._next_idx_sync(conn, row["batch_id"])
@@ -1226,7 +1244,8 @@ class SqliteStore(IdentityStore):
                 (idx, identity_id),
             )
             guarded = (row["review_reason"] or "").startswith("SELECTED_CAPTURE_")
-            awb = None if guarded else self._pair_next_awb_sync(conn, identity_id, row["batch_id"])
+            awb = None if guarded else self._pair_next_awb_sync(
+                conn, identity_id, row["batch_id"], machine_id=row["machine_id"])
             if require_awb and awb is None and not guarded:
                 conn.rollback()
                 raise AwbRequiredError("no WAITING AWB available for promoted parcel")
@@ -1376,8 +1395,11 @@ class SqliteStore(IdentityStore):
         total: int | None = None,
         *,
         qr_scanned: bool = False,
+        machine_id: str | None = None,
     ) -> AwbRecord:
-        return await asyncio.to_thread(self._insert_awb_sync, awb_number, batch_id, hawb_number, part, total, qr_scanned)
+        return await asyncio.to_thread(
+            self._insert_awb_sync, awb_number, batch_id, hawb_number, part, total, qr_scanned, machine_id,
+        )
 
     def _insert_awb_sync(
         self,
@@ -1387,6 +1409,7 @@ class SqliteStore(IdentityStore):
         part: int | None,
         total: int | None,
         qr_scanned: bool,
+        machine_id: str | None = None,
     ) -> AwbRecord:
         with self._lock:
             conn = self._connect()
@@ -1395,8 +1418,9 @@ class SqliteStore(IdentityStore):
                 now = self._now()
                 cursor = conn.execute(
                     "INSERT INTO awb (id, awb_number, batch_id, hawb_number, part, total, created_at, "
-                    "timecreated, status_ceisa) VALUES (?,?,?,?,?,?,?,?,'queued')",
-                    (self._next_awb_id(), awb_number, batch_id, hawb_number, part, total, now, now if qr_scanned else None),
+                    "timecreated, status_ceisa, machine_id) VALUES (?,?,?,?,?,?,?,?,'queued',?)",
+                    (self._next_awb_id(), awb_number, batch_id, hawb_number, part, total, now,
+                     now if qr_scanned else None, machine_id),
                 )
                 conn.commit()
             except Exception:
@@ -1484,12 +1508,13 @@ class SqliteStore(IdentityStore):
         warehouse = current_warehouse()
         return await asyncio.to_thread(lookup)
 
-    async def queue_awb_rescan(self, awb_id, requested_at):
+    async def queue_awb_rescan(self, awb_id, requested_at, machine_id=None):
         return await asyncio.to_thread(
             self._update_rescan,
-            """UPDATE awb SET status='REWAITING', rescan_queued_at=?, batch_id=NULL
+            """UPDATE awb SET status='REWAITING', rescan_queued_at=?, batch_id=NULL,
+                      machine_id=COALESCE(?, machine_id)
                WHERE id=? AND status='RESCAN' AND rescan_requested_at=? RETURNING *""",
-            (self._now(), awb_id, requested_at),
+            (self._now(), machine_id, awb_id, requested_at),
         )
 
     def _update_rescan(self, sql, params):
@@ -1619,6 +1644,7 @@ def _map_awb_row(row) -> AwbRecord:
         hawb_number=row["hawb_number"],
         part=row["part"],
         total=row["total"],
+        machine_id=row["machine_id"] if "machine_id" in row.keys() else None,
     )
 
 

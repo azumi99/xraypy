@@ -151,9 +151,9 @@ export default function XrayMachineSettings() {
                   </div>
                   <div className="machine-settings-row-actions" role="cell">
                     {catalog.can_set_default && !isHostDefault &&
-                      <button type="button" className="machine-default-action" disabled={saving}
+                      <button type="button" className="btn-ghost machine-settings-action" disabled={saving}
                         aria-label={`Jadikan ${item.name} default di PC ini`}
-                        onClick={() => setDefault(item.machine_id)}>Jadikan default</button>}
+                        onClick={() => setDefault(item.machine_id)}>Default</button>}
                     <button type="button" className="btn-ghost machine-settings-action" disabled={saving}
                       aria-label={`Edit ${item.name}`} onClick={() => openEditor(item)}>Edit</button>
                   </div>

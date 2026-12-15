@@ -21,7 +21,16 @@ function CapturePreview({ label, reference }) {
   </div>;
 }
 
-export default function ScanQueue({ warehouse, onEvent, connected, waitingEventsAvailable, visible = true }) {
+export function waitingPath(machineId) {
+  return machineId ? `/awb/waiting?machine=${encodeURIComponent(machineId)}` : "/awb/waiting";
+}
+
+// Entries without a machine predate per-machine queues and can pair with any machine.
+export function belongsToMachine(awb, machineId) {
+  return !machineId || awb.machine_id == null || awb.machine_id === machineId;
+}
+
+export default function ScanQueue({ warehouse, machineId, onEvent, connected, waitingEventsAvailable, visible = true }) {
   const [waiting, setWaiting] = useState([]);
   const [previews, setPreviews] = useState([]);
   const [waitingError, setWaitingError] = useState(false);
@@ -38,7 +47,7 @@ export default function ScanQueue({ warehouse, onEvent, connected, waitingEvents
       const request = new AbortController();
       waitingRequest.current = request;
       try {
-        const data = await api("/awb/waiting", { cache: "no-store", signal: request.signal });
+        const data = await api(waitingPath(machineId), { cache: "no-store", signal: request.signal });
         if (requestVersion.current !== version) return;
         setWaiting(data.items);
         setWaitingError(false);
@@ -48,7 +57,7 @@ export default function ScanQueue({ warehouse, onEvent, connected, waitingEvents
         if (waitingRequest.current === request) waitingRequest.current = null;
       }
     }, delay);
-  }, []);
+  }, [machineId]);
 
   useEffect(() => {
     if (!visible) return;
@@ -63,7 +72,8 @@ export default function ScanQueue({ warehouse, onEvent, connected, waitingEvents
         api(`/awb/${encodeURIComponent(event.awb_id)}`, { cache: "no-store", signal: controller.signal })
           .then((awb) => {
             if (controller.signal.aborted || awb.status !== "PAIRED"
-                || !awb.parcel || String(awb.parcel.id) !== String(event.id)) return;
+                || !awb.parcel || String(awb.parcel.id) !== String(event.id)
+                || !belongsToMachine(awb, machineId)) return;
             setPreviews((current) => {
               const scoped = current.filter((entry) => entry.warehouse === warehouse);
               if (scoped.some((entry) => entry.awb.parcel.id === awb.parcel.id)) return current;
@@ -85,7 +95,7 @@ export default function ScanQueue({ warehouse, onEvent, connected, waitingEvents
       waitingRequest.current?.abort();
       waitingRequest.current = null;
     };
-  }, [onEvent, scheduleWaitingRefresh, visible, warehouse]);
+  }, [machineId, onEvent, scheduleWaitingRefresh, visible, warehouse]);
   useEffect(() => {
     if (visible && connected) scheduleWaitingRefresh(0);
   }, [connected, scheduleWaitingRefresh, visible]);

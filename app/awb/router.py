@@ -24,6 +24,7 @@ from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from ..live import live_resources
 from ..security import identity, require_operator
 from ..warehouse import current_warehouse
+from ..xray_machines import MachineChoiceError, queue_machine, warehouse_machines
 from .manifest import fetch_cas_bc11, fetch_manifest, mawb_candidates, search_cas_bc11, search_flights, suggest_cas_bc11
 from .service import AwbPairedError
 
@@ -41,6 +42,7 @@ class AwbBody(BaseModel):
     total: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     proof_token: str | None = Field(default=None, max_length=4096)
     rescan: bool = False
+    machine_id: str | None = Field(default=None, pattern=r"^[A-Z0-9][A-Z0-9_-]{0,31}$")
 
     @model_validator(mode="after")
     def validate_input(self):
@@ -204,9 +206,26 @@ async def check_qr(body: QrCheckBody, request: Request, _: None = Depends(requir
             **({"rescan_status": rescan_status} if rescan_status else {})}
 
 
+async def _queue_machine(request: Request, machine_id: str | None) -> str:
+    state = request.app.state
+    try:
+        return await queue_machine(state.store, current_warehouse(), machine_id)
+    except MachineChoiceError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/machines")
+async def list_queue_machines(request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
+    """X-ray machines whose AWB queues a scanner can join in this warehouse."""
+    state = request.app.state
+    items = await warehouse_machines(state.store, current_warehouse())
+    return {"items": items, "required": len(items) > 1}
+
+
 @router.post("")
 async def insert_awb(body: AwbBody, request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
     service = request.app.state.awb
+    machine_id = await _queue_machine(request, body.machine_id)
     mawb = body.awb_number
     if body.qr_code is not None:
         async with service.qr_locks[current_warehouse()]:
@@ -236,7 +255,8 @@ async def insert_awb(body: AwbBody, request: Request, _: None = Depends(require_
                     raise HTTPException(409, "Koli ini belum ditandai Rescan atau permintaannya sudah berubah.")
                 if match.status == "REWAITING":
                     return {**await _dump_detail(request, match), "existing": True}
-                queued = await request.app.state.store.queue_awb_rescan(match.id, match.rescan_requested_at)
+                queued = await request.app.state.store.queue_awb_rescan(
+                    match.id, match.rescan_requested_at, machine_id)
                 if queued is None:
                     raise HTTPException(409, "Status rescan sudah berubah. Pindai ulang label.")
                 await live_resources(request.app).bus.publish("awb.waiting_changed", {"id": queued.id})
@@ -245,17 +265,23 @@ async def insert_awb(body: AwbBody, request: Request, _: None = Depends(require_
                 out = await _dump_detail(request, match)
                 out["existing"] = True
                 return out
-            record = await service.insert(mawb, body.batch_id, body.hawb_number, body.part, body.total, qr_scanned=True)
+            record = await service.insert(mawb, body.batch_id, body.hawb_number, body.part, body.total,
+                                          qr_scanned=True, machine_id=machine_id)
     else:
-        record = await service.insert(mawb, body.batch_id, body.hawb_number, body.part, body.total)
+        record = await service.insert(mawb, body.batch_id, body.hawb_number, body.part, body.total,
+                                      machine_id=machine_id)
     await live_resources(request.app).bus.publish("awb.inserted", {"awb": _dump(record)})
     return await _dump_detail(request, record)
 
 
 @router.get("/waiting")
-async def list_waiting(request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
+async def list_waiting(
+    request: Request,
+    machine: Annotated[str | None, Query(pattern=r"^[A-Z0-9][A-Z0-9_-]{0,31}$")] = None,
+    _: None = Depends(require_operator),
+) -> dict[str, Any]:
     service = request.app.state.awb
-    items = await service.waiting()
+    items = await service.waiting(machine)
     return await _dump_list(request, items)
 
 
@@ -595,5 +621,6 @@ def _dump(a) -> dict[str, Any]:
             "requestedAt": _rescan_time(a),
         }} if getattr(a, "rescan_requested_at", None) else {}),
         "parcel_id": a.parcel_id,
+        "machine_id": getattr(a, "machine_id", None),
         "created_at": created_at,
     }

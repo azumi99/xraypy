@@ -92,6 +92,7 @@ class AwbRecord:
     rescan_requested_by: str | None = None
     rescan_requested_at: datetime | str | None = None
     rescan_queued_at: datetime | str | None = None
+    machine_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -196,6 +197,7 @@ class IdentityStore(ABC):
         duplicate_of: int | None = None,
         review_reason: str | None = None,
         device_name: str | None = None,
+        machine_id: str | None = None,
     ) -> IdentityRecord:
         """Insert without idx (REVIEW / DUPLICATE). embedding may be None when
         inference failed (stored as NULL; searches skip NULL rows)."""
@@ -216,6 +218,7 @@ class IdentityStore(ABC):
         crop_ref_side: str | None = None,
         rescan_awb_id: int | None = None,
         device_name: str | None = None,
+        machine_id: str | None = None,
     ) -> tuple[IdentityRecord, AwbRecord | None]:
         """Atomically: lock batch -> next idx -> insert NEW -> pair next WAITING AWB."""
 
@@ -284,6 +287,7 @@ class IdentityStore(ABC):
         total: int | None = None,
         *,
         qr_scanned: bool = False,
+        machine_id: str | None = None,
     ) -> AwbRecord: ...
 
     @abstractmethod

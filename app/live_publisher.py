@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 import cv2
 
+from .xray_machines import LEGACY_MACHINE
+
 logger = logging.getLogger(__name__)
 FPS = 10
 WIDTH, HEIGHT = 1280, 720
@@ -24,10 +26,12 @@ def _preview_pixels(frame):
 
 
 class LivePublisher:
-    def __init__(self, config, warehouse, pipeline):
+    def __init__(self, config, warehouse, pipeline, machine_id=None):
         self.config = config
         self.warehouse = warehouse
         self.pipeline = pipeline
+        # Each host streams as its own machine so the monitor can show machines side by side.
+        self.machine_id = machine_id or LEGACY_MACHINE
         self.stopped = threading.Event()
         self.threads = []
 
@@ -63,7 +67,7 @@ class LivePublisher:
             return
 
         endpoint = self.config.publish_url.rstrip("/").replace("https://", "wss://", 1)
-        endpoint += f"/api/live-monitor/frames/publish/{self.warehouse}/{view}"
+        endpoint += f"/api/live-monitor/frames/publish/{self.warehouse}/{self.machine_id}/{view}"
         loop = asyncio.get_running_loop()
         while not self.stopped.is_set():
             if latest() is None:
@@ -89,10 +93,10 @@ class LivePublisher:
                                 if await asyncio.wait_for(socket.recv(), 2) != "ok":
                                     raise RuntimeError("Invalid preview acknowledgement")
                                 if not reported_online:
-                                    logger.info("Live Monitor WebSocket %s/%s connected", self.warehouse, view)
+                                    logger.info("Live Monitor WebSocket %s/%s/%s connected", self.warehouse, self.machine_id, view)
                                     reported_online = True
                         await asyncio.sleep(max(0, 1 / FPS - (loop.time() - started)))
             except (OSError, TimeoutError, WebSocketException, RuntimeError):
                 if not self.stopped.is_set():
-                    logger.warning("Live Monitor WebSocket %s/%s disconnected; retrying", self.warehouse, view)
+                    logger.warning("Live Monitor WebSocket %s/%s/%s disconnected; retrying", self.warehouse, self.machine_id, view)
                     await asyncio.sleep(2)
