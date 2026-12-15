@@ -69,6 +69,8 @@ class WarehouseSelection(BaseModel):
 class Login(BaseModel):
     email: str
     password: str
+    # Mobile builds that can answer an MFA challenge send this; older builds get a clear refusal instead.
+    supports_mfa: bool = False
 
 
 class WebLogin(Login):
@@ -402,9 +404,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not web and user.get("role") != "operator":
             return JSONResponse({"detail": "Login mobile hanya untuk operator."}, status_code=403)
         if user.get("mfa_state") is not None:
-            if not web:
-                raise HTTPException(403, "Akun ini memakai MFA. Masuk melalui web.")
-            return challenge_response(request, user)
+            if not web and not body.supports_mfa:
+                raise HTTPException(403, "Akun ini memakai MFA. Perbarui aplikasi untuk masuk dengan kode Authenticator.")
+            return challenge_response(request, user, web=web)
         return login_response(request, user)
 
     @app.post("/api/auth/logout")

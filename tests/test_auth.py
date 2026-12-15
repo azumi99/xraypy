@@ -1075,7 +1075,11 @@ def test_optional_web_mfa_enrollment_login_recovery_and_disable(client, monkeypa
     client.cookies.set("cv_session", old_session, domain="testserver.local", path="/")
     assert not client.get("/api/auth/session").json()["authenticated"]
     client.cookies.clear()
-    assert client.post("/api/auth/login", json=credentials).status_code == 403
+    old_app = client.post("/api/auth/login", json=credentials)
+    assert old_app.status_code == 403 and "Perbarui aplikasi" in old_app.json()["detail"]
+    mobile = client.post("/api/auth/login", json={**credentials, "supports_mfa": True})
+    assert mobile.json()["mfa_required"] and "set-cookie" not in mobile.headers
+    assert not client.get("/api/auth/session").json()["authenticated"]
     pending = client.post("/api/auth/web-login", json=credentials)
     assert pending.json()["mfa_required"] and "set-cookie" not in pending.headers
     assert not client.get("/api/auth/session").json()["authenticated"]
@@ -1085,6 +1089,16 @@ def test_optional_web_mfa_enrollment_login_recovery_and_disable(client, monkeypa
     proof["code"] = mfa.totp(setup["secret"], now // 30)
     assert client.post("/api/auth/web-mfa", json=proof).json()["authenticated"]
     assert client.post("/api/auth/web-mfa", json=proof).status_code == 409
+
+    # The mobile app answers its challenge on the same endpoint and receives a normal session.
+    client.cookies.clear()
+    now += 30
+    mobile = client.post("/api/auth/login", json={**credentials, "supports_mfa": True}).json()
+    signed_in = client.post("/api/auth/web-mfa", json={
+        "challenge": mobile["challenge"], "code": mfa.totp(setup["secret"], now // 30),
+    })
+    assert signed_in.json()["authenticated"] and signed_in.json()["user"]["email"] == credentials["email"]
+    assert client.get("/api/auth/session").json()["authenticated"]
 
     client.cookies.clear()
     pending = client.post("/api/auth/web-login", json=credentials).json()

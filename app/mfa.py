@@ -79,8 +79,8 @@ def binding(user):
     return [user["email"], user["session_version"], hashlib.sha256(state).hexdigest()]
 
 
-def challenge_response(request, user):
-    challenge = seal(request, "login", {"account": binding(user), "nonce": secrets.token_hex(16)})
+def challenge_response(request, user, *, web=True):
+    challenge = seal(request, "login", {"account": binding(user), "nonce": secrets.token_hex(16), "web": web})
     return JSONResponse({"authenticated": False, "mfa_required": True, "challenge": challenge},
                         headers={"Cache-Control": "no-store"})
 
@@ -189,6 +189,9 @@ async def complete_login(request: Request, body: LoginCheck):
     selected = warehouse_user(user, "cas" if user["access"] == "all" else user["access"])
     if not selected:
         raise HTTPException(403, "Akses gudang tidak tersedia.")
+    # Challenges issued before the web flag existed came only from the web login.
+    if not data.get("web", True) and selected.get("role") != "operator":
+        raise HTTPException(403, "Login mobile hanya untuk operator.")
     state = verified_state(request, user, body.code)
     if not await store.update_mfa(user, json.dumps(state)):
         raise HTTPException(409, "Verifikasi kedaluwarsa. Masuk kembali.")
