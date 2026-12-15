@@ -13,7 +13,7 @@ import { groupManifestRequests } from "../manifestRequests";
 import { ceisaResponseSteps, ceisaResponseTimestamp, formatCeisaResponse, formatCeisaStep } from "../ceisaResponse";
 
 const EMPTY_ITEMS = [];
-const FILTER_FIELDS = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", "Clearance Type"], ["flight", "Flight"], ["status_ceisa", "Status CEISA"]];
+const FILTER_FIELDS = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", "Tipe Shipment"], ["flight", "Flight"], ["status_ceisa", "Status CEISA"]];
 const CAS_FILTER_FIELDS = [...FILTER_FIELDS, ["bc11", "BC11"]];
 const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", bc11: "", status_ceisa: "", from: "", to: "" };
 function captureRange(items) {
@@ -286,7 +286,7 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
         recordLabel="AWB" recordCount={result?.data.record_count ?? 0}
         groupCount={grouped ? result?.data.row_count ?? 0 : undefined}>
         <thead>
-          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>{showBc11 ? "BC11" : "Nomor AJU"}</th><th>Clearance Type</th><th>Kode PJT</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
+          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>{showBc11 ? "BC11" : "Nomor AJU"}</th><th>Tipe Shipment</th><th>Kode Gudang</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
           <tr>{pieceColumns.map((label) => <th key={label}>{label}</th>)}</tr>}
         </thead>
         <tbody>

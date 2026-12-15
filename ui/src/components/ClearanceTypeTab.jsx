@@ -14,8 +14,8 @@ const columns = [
   ["tglawb", "Tgl AWB"],
   ["hawb", "HAWB"],
   ["nomor_aju", "Nomor AJU"],
-  ["clearance_type", "Clearance Type"],
-  ["pjt_code", "Kode PJT"],
+  ["clearance_type", "Tipe Shipment"],
+  ["pjt_code", "Kode Gudang"],
 ];
 const initialFilters = Object.fromEntries(columns.map(([key]) => [key, ""]));
 const pageSize = 20;

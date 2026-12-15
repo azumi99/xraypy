@@ -5,8 +5,8 @@ import { ceisaResponseTimestamp, formatCeisaResponse } from "../ceisaResponse";
 export const CEISA_TIME_COLUMN = "Waktu Response CEISA";
 export function awbPieceColumns(warehouse) {
   return [
-    "#", "MAWB", "HAWB", warehouse === "cas" ? "BC11" : "Nomor AJU", "Pieces", "Clearance Type",
-    "Kode PJT", "Origin", "Destination", "Status", "Waktu X-ray (WIB)", "STATUS CEISA",
+    "#", "MAWB", "HAWB", warehouse === "cas" ? "BC11" : "Nomor AJU", "Pieces", "Tipe Shipment",
+    "Kode Gudang", "Origin", "Destination", "Status", "Waktu X-ray (WIB)", "STATUS CEISA",
     "CEISA Response", CEISA_TIME_COLUMN,
   ];
 }
