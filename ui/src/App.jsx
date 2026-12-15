@@ -22,6 +22,7 @@ import PrintLabelGuide from "./components/PrintLabelGuide";
 import { awbRescanDetailId, excelImportDetailId, excelImportPaths, warehousePath } from "./routes";
 import { rescanFromAwb, RESCAN_REQUESTS_CHANGED } from "./awbRescans";
 import SettingsTab from "./components/SettingsTab";
+import MfaSettings from "./components/MfaSettings";
 import AccountSettings from "./components/AccountSettings";
 import UsersTab from "./components/UsersTab";
 import ExcelImportHistory from "./components/ExcelImportHistory";
@@ -93,7 +94,10 @@ export default function App() {
     return () => controller.abort();
   }, [auth, loadCaptcha]);
 
-  const siteKey = auth === false ? captcha?.site_key : null;
+  const [mfaChallenge, setMfaChallenge] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
+  const siteKey = auth === false && !mfaChallenge ? captcha?.site_key : null;
   useEffect(() => {
     if (!siteKey) return;
     setWidgetError("");
@@ -142,6 +146,12 @@ export default function App() {
         ? "Verifikasi Turnstile gagal atau kedaluwarsa."
         : "Login gagal. Periksa email dan password Anda.");
       setPassword("");
+      const data = await response.json();
+      if (data.mfa_required) {
+        setCaptchaToken("");
+        setMfaChallenge(data.challenge);
+        return;
+      }
       setAuth(null);
       setRetry((value) => value + 1);
     } catch (error) {
@@ -150,6 +160,35 @@ export default function App() {
       if (captchaWidget.current !== null) window.turnstile?.reset(captchaWidget.current);
     }
     finally { setPending(false); }
+  }
+
+  async function verifyMfa(event) {
+    event.preventDefault();
+    setError("");
+    setPending(true);
+    try {
+      const response = await fetch("/api/auth/web-mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challenge: mfaChallenge, code: mfaCode.trim() }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Periksa kembali kode Anda.");
+      resetMfa();
+      setAuth(null);
+      setRetry((value) => value + 1);
+    } catch (cause) {
+      setError(cause.message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function resetMfa() {
+    setMfaChallenge("");
+    setMfaCode("");
+    setUseRecovery(false);
+    setError("");
   }
 
   async function logout() {
@@ -164,6 +203,31 @@ export default function App() {
   }
 
   if (auth === null) return <div className="min-h-screen grid place-items-center p-4">{error ? <div role="alert">{error} <button className="btn-ghost" onClick={() => setRetry((value) => value + 1)}>Coba lagi</button></div> : <span role="status">Memuat...</span>}</div>;
+  if (auth === false && mfaChallenge) return (
+    <main className="min-h-screen grid place-items-center p-4">
+      <form onSubmit={verifyMfa} className="panel w-full max-w-sm flex flex-col gap-4">
+        <div>
+          <div className="text-muted text-xs font-bold uppercase tracking-wider">Xray Cargo</div>
+          <h1 className="text-2xl font-extrabold mt-2">Verifikasi dua langkah</h1>
+        </div>
+        <label htmlFor="mfa-login-code" className="text-sm font-bold">
+          {useRecovery ? "Kode pemulihan" : "Kode Authenticator 6 digit"}
+        </label>
+        <input id="mfa-login-code" className="field" autoComplete="one-time-code"
+          inputMode={useRecovery ? "text" : "numeric"} maxLength={useRecovery ? 64 : 6}
+          minLength={6} pattern={useRecovery ? undefined : "[0-9]{6}"} required autoFocus
+          value={mfaCode} onChange={(event) => setMfaCode(event.target.value)} />
+        {error && <p role="alert" className="text-sm text-bad">{error}</p>}
+        <button className="btn-clay" type="submit" disabled={pending}>{pending ? "Memverifikasi…" : "Verifikasi"}</button>
+        <button className="btn-ghost" type="button" disabled={pending} onClick={() => {
+          setUseRecovery(!useRecovery);
+          setMfaCode("");
+          setError("");
+        }}>{useRecovery ? "Gunakan Authenticator" : "Gunakan kode pemulihan"}</button>
+        <button className="btn-ghost" type="button" disabled={pending} onClick={resetMfa}>Kembali ke login</button>
+      </form>
+    </main>
+  );
   if (!auth) return (
     <main className="min-h-screen grid place-items-center p-4">
       <form onSubmit={login} className="panel w-full max-w-sm flex flex-col gap-4">
@@ -209,7 +273,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const settingsPath = warehousePath("/settings", user.access);
   const menus = menusForUser(user);
   const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) || (user.pjt_code && requestedPath === settingsPath)
-    ? requestedPath : labelsPath) : readOnly && requestedPage !== "/awb/rescan" && !awbRescanDetailId(requestedPage) && !/^\/(?:dashboard|live|awb(?:\/\d+)?|matrix|labels(?:\/guide)?)$/.test(requestedPage)
+    ? requestedPath : labelsPath) : readOnly && requestedPage !== "/awb/rescan" && !awbRescanDetailId(requestedPage) && !/^\/(?:dashboard|live|awb(?:\/\d+)?|matrix|settings|labels(?:\/guide)?)$/.test(requestedPage)
     ? warehousePath("/dashboard", user.access)
     : (requestedPage === "/users" || excelImportPaths.includes(`/${requestedPage.split("/")[1]}`))
       ? warehousePath("/dashboard", user.access) : requestedPath;
@@ -515,12 +579,13 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
             <ExcelImportHistory key={activePath} global importId={importDetailId} labelImport={activePath === "/label-import-history"}
               onOpenDetail={(id) => navigate(id ? `${activePath}/detail/${id}` : activePath)} />}
           {activePath === "/settings" && <div className="settings-page">
-            {!printOnly && <header className="settings-heading">
+            {!printOnly && !readOnly && <header className="settings-heading">
               <p>Warehouse <strong>{user.access.toUpperCase()}</strong></p>
               <span className="settings-refresh">Diperbarui setiap 5 detik</span>
             </header>}
             <AccountSettings email={user.email} onChanged={onAccountChanged} />
-            {!printOnly && <SettingsTab warehouse={user.access} />}
+            <MfaSettings key={user.email} email={user.email} usesMobile={user.role === undefined} />
+            {!printOnly && !readOnly && <SettingsTab warehouse={user.access} />}
           </div>}
           {(awbDetailId || rescanDetailId) && (
             <AwbDetailPage

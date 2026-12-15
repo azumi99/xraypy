@@ -115,12 +115,53 @@ class PgVectorStore(IdentityStore):
         )
         return row[0] if row else None
 
-    async def save_xray_device(self, warehouse: str, config: str, *, overwrite: bool = True) -> None:
+    async def save_xray_device(self, warehouse: str, config: str, *, overwrite: bool = True, device_name: str | None = None) -> None:
         await self._run(
-            """INSERT INTO cv.xray_device (warehouse, config) VALUES ($1, $2::jsonb)
-               ON CONFLICT (warehouse) DO UPDATE SET config=excluded.config WHERE $3""",
-            warehouse, config, overwrite,
+            """INSERT INTO cv.xray_device (warehouse, config, device_name)
+               VALUES ($1, $2::jsonb, COALESCE($4::text,
+                   (SELECT device_name FROM cv.xray_device WHERE warehouse=$1),
+                   (SELECT candidate FROM (
+                       SELECT CASE WHEN n=1 THEN 'Mesin bawaan' ELSE 'Mesin bawaan ' || n END AS candidate, n
+                       FROM generate_series(1, 1 + (SELECT count(*) FROM cv.xray_machine_catalog WHERE warehouse=$1)
+                                                 + (SELECT count(*) FROM cv.xray_device)) AS n
+                   ) AS names
+                   WHERE NOT EXISTS (SELECT 1 FROM cv.xray_machine_catalog
+                                     WHERE warehouse=$1 AND lower(btrim(name))=lower(candidate))
+                     AND NOT EXISTS (SELECT 1 FROM cv.xray_device WHERE lower(btrim(device_name))=lower(candidate))
+                   ORDER BY n LIMIT 1)))
+               ON CONFLICT (warehouse) DO UPDATE SET config=excluded.config,
+                   device_name=COALESCE($4, xray_device.device_name) WHERE $3""",
+            warehouse, config, overwrite, device_name,
         )
+
+    async def list_xray_machines(self, warehouse: str) -> list[dict]:
+        return [dict(row) for row in await self._run(
+            "SELECT machine_id, name, config::text FROM cv.xray_machine_catalog WHERE warehouse=$1 ORDER BY machine_id",
+            warehouse,
+        )]
+
+    async def get_xray_machine(self, warehouse: str, machine_id: str) -> dict | None:
+        if machine_id == "DEFAULT":
+            row = await self._runrow(
+                "SELECT 'DEFAULT' AS machine_id, device_name AS name, config::text FROM cv.xray_device WHERE warehouse=$1",
+                warehouse,
+            )
+        else:
+            row = await self._runrow(
+                "SELECT machine_id, name, config::text FROM cv.xray_machine_catalog WHERE warehouse=$1 AND machine_id=$2",
+                warehouse, machine_id,
+            )
+        return dict(row) if row else None
+
+    async def write_xray_machine(self, warehouse: str, machine_id: str, name: str, config: str,
+                                 *, create: bool = False) -> bool:
+        if create:
+            query = """INSERT INTO cv.xray_machine_catalog (warehouse, machine_id, name, config)
+                       VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING machine_id"""
+        else:
+            query = """UPDATE cv.xray_machine_catalog SET name=$3, config=$4::jsonb
+                       WHERE warehouse=$1 AND machine_id=$2 RETURNING machine_id"""
+        return await self._runrow(query, warehouse, machine_id, name, config) is not None
 
     async def list_clearance_types(self, pjt_code: str | None = None):
         return [dict(row) for row in await self._run(
@@ -362,6 +403,7 @@ class PgVectorStore(IdentityStore):
             hu_moments=hu_from_json(row["hu_moments"]),
             crop_ref=row["crop_ref"],
             crop_ref_side=row["crop_ref_side"],
+            device_name=row["device_name"],
             awb_id=row["awb_id"],
             awb_number=row["awb_number"],
             created_at=row["created_at"],
@@ -386,7 +428,7 @@ class PgVectorStore(IdentityStore):
         if not identity_ids:
             return {}
         rows = await self._run(
-            "SELECT id, batch_id, track_id, status, idx, sim_score, crop_ref, crop_ref_side, created_at "
+            "SELECT id, batch_id, track_id, status, idx, sim_score, crop_ref, crop_ref_side, created_at, device_name "
             "FROM cv.parcel_identity WHERE id = ANY($1::bigint[])", identity_ids,
         )
         return {row["id"]: IdentityRecord(**dict(row)) for row in rows}
@@ -468,13 +510,14 @@ class PgVectorStore(IdentityStore):
         sim_score: float | None = None,
         duplicate_of: int | None = None,
         review_reason: str | None = None,
+        device_name: str | None = None,
     ) -> IdentityRecord:
         row = await self._runrow(
             """
             INSERT INTO cv.parcel_identity
                 (batch_id, track_id, status, duplicate_of, sim_score, review_reason,
-                 model_name, model_version, area, aspect_ratio, hu_moments, crop_ref, embedding)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+                 model_name, model_version, area, aspect_ratio, hu_moments, crop_ref, embedding, device_name)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
             RETURNING id
             """,
             batch_id,
@@ -490,6 +533,7 @@ class PgVectorStore(IdentityStore):
             json_dumps_hu(shape.hu),
             crop_ref,
             embedding,
+            device_name,
         )
         assert row is not None
         rec = await self.get(row["id"])
@@ -531,6 +575,7 @@ class PgVectorStore(IdentityStore):
         require_awb: bool,
         crop_ref_side: str | None = None,
         rescan_awb_id: int | None = None,
+        device_name: str | None = None,
     ) -> tuple[IdentityRecord, AwbRecord | None]:
         assert self._pool is not None
         async with self._pool.acquire() as conn:
@@ -554,8 +599,8 @@ class PgVectorStore(IdentityStore):
                     """
                     INSERT INTO cv.parcel_identity
                         (batch_id, track_id, idx, status, sim_score, model_name, model_version,
-                         area, aspect_ratio, hu_moments, crop_ref, embedding, crop_ref_side)
-                    VALUES ($1,$2,$3,'NEW',$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                         area, aspect_ratio, hu_moments, crop_ref, embedding, crop_ref_side, device_name)
+                    VALUES ($1,$2,$3,'NEW',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
                     RETURNING id
                     """,
                     batch_id,
@@ -570,6 +615,7 @@ class PgVectorStore(IdentityStore):
                     crop_ref,
                     embedding,
                     crop_ref_side,
+                    device_name,
                 )
                 awb = await self._pair_next_awb_conn(conn, row["id"], batch_id, rescan_awb_id)
                 if (require_awb or rescan_awb_id is not None) and awb is None:
@@ -812,7 +858,7 @@ class PgVectorStore(IdentityStore):
 
     async def list_awb_rescan_archive(self, awb_id):
         rows = await self._run(
-            """SELECT queued_at, captured_at, crop_ref, crop_ref_side FROM cv.awb_rescan_archive
+            """SELECT queued_at, captured_at, crop_ref, crop_ref_side, device_name FROM cv.awb_rescan_archive
                WHERE warehouse=$1 AND awb_id=$2 ORDER BY queued_at DESC""",
             current_warehouse(), awb_id,
         )

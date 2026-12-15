@@ -52,6 +52,7 @@ class DedupService:
         crop_ref: str | None = None,
         shape: ShapeFeatures | None = None,
         crop_ref_side: str | None = None,
+        device_name: str | None = None,
     ) -> Decision:
         """Full decision flow for one finalized parcel crop."""
         if shape is None:
@@ -68,19 +69,20 @@ class DedupService:
                 shape=shape,
                 reason="CROP_INVALID",
                 detail="crop too small or empty mask",
+                device_name=device_name,
             )
         try:
             embedding = await self._worker.embed(crop_bgra)
         except EmbeddingTimeoutError:
             logger.warning("embedding timeout for track %s — REVIEW", track_id)
-            return await self._review(batch_id, track_id, crop_bgra, crop_ref, shape, "EMBEDDING_TIMEOUT")
+            return await self._review(batch_id, track_id, crop_bgra, crop_ref, shape, "EMBEDDING_TIMEOUT", device_name=device_name)
         except QueueFullError as exc:
             logger.warning("embedding queue full for track %s — REVIEW (%s)", track_id, exc)
-            return await self._review(batch_id, track_id, crop_bgra, crop_ref, shape, "QUEUE_FULL")
+            return await self._review(batch_id, track_id, crop_bgra, crop_ref, shape, "QUEUE_FULL", device_name=device_name)
         except Exception as exc:  # noqa: BLE001 — never stop the pipeline
             logger.exception("embedding failed for track %s — REVIEW", track_id)
             return await self._review(
-                batch_id, track_id, crop_bgra, crop_ref, shape, "EMBEDDING_FAILED", detail=str(exc)
+                batch_id, track_id, crop_bgra, crop_ref, shape, "EMBEDDING_FAILED", detail=str(exc), device_name=device_name,
             )
 
         model_name, model_version = self._worker.model_name, self._worker.model_version
@@ -108,7 +110,7 @@ class DedupService:
         except Exception as exc:  # noqa: BLE001 — store down -> degrade to REVIEW
             logger.error("identity store search failed — REVIEW fallback: %s", exc)
             return await self._review(
-                batch_id, track_id, crop_bgra, crop_ref, shape, "STORE_UNAVAILABLE", detail=str(exc)
+                batch_id, track_id, crop_bgra, crop_ref, shape, "STORE_UNAVAILABLE", detail=str(exc), device_name=device_name,
             )
 
         top: SimilarMatch | None = matches[0] if matches else None
@@ -133,6 +135,7 @@ class DedupService:
                 crop_ref=crop_ref,
                 sim=sim,
                 duplicate_of=top.record.id,
+                device_name=device_name,
             )
         if rescan_awb_id is None and sim is not None and sim >= cfg.t_low:
             return await self._review(
@@ -148,6 +151,7 @@ class DedupService:
                 model_version=model_version,
                 sim_score=sim,
                 duplicate_of=top.record.id if top else None,
+                device_name=device_name,
             )
         # NEW
         try:
@@ -161,13 +165,14 @@ class DedupService:
                 crop_ref=crop_ref,
                 sim_score=sim,
                 require_awb=self._settings.awb.require_for_new,
+                device_name=device_name,
                 **({"rescan_awb_id": rescan_awb_id} if rescan_awb_id is not None else {}),
                 **({"crop_ref_side": crop_ref_side} if crop_ref_side is not None else {}),
             )
         except Exception as exc:  # noqa: BLE001
             logger.error("failed to finalize NEW parcel: %s", exc)
             return await self._review(
-                batch_id, track_id, crop_bgra, crop_ref, shape, "STORE_UNAVAILABLE", detail=str(exc)
+                batch_id, track_id, crop_bgra, crop_ref, shape, "STORE_UNAVAILABLE", detail=str(exc), device_name=device_name,
             )
         return Decision("NEW", record, awb=awb, top_match=top)
 
@@ -187,6 +192,7 @@ class DedupService:
         model_version: str | None = None,
         sim_score: float | None = None,
         duplicate_of: int | None = None,
+        device_name: str | None = None,
     ) -> Decision:
         existing = await self._store.get_by_track(batch_id, track_id)
         if existing is not None:
@@ -206,6 +212,7 @@ class DedupService:
             sim_score=sim_score,
             duplicate_of=duplicate_of,
             review_reason=reason,
+            device_name=device_name,
         )
         await self._store.insert_audit(
             record.id, f"AUTO_REVIEW_{reason}", "system", detail, sim_score, model_version
@@ -225,6 +232,7 @@ class DedupService:
         crop_ref: str | None,
         sim: float,
         duplicate_of: int,
+        device_name: str | None = None,
     ) -> Decision:
         existing = await self._store.get_by_track(batch_id, track_id)
         if existing is not None:
@@ -240,6 +248,7 @@ class DedupService:
             crop_ref=crop_ref,
             sim_score=sim,
             duplicate_of=duplicate_of,
+            device_name=device_name,
         )
         await self._store.insert_audit(
             record.id, "AUTO_DUPLICATE", "system", f"sim={sim:.4f}", sim, model_version

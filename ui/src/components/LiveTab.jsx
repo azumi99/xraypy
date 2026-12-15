@@ -8,6 +8,7 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
   const sideSource = useRef(null);
   const [starting, setStarting] = useState(false);
   const [sessionError, setSessionError] = useState("");
+  const [hostMachine, setHostMachine] = useState(null);
   const [captureDirection, setCaptureDirection] = useState("");
   const [savingDirection, setSavingDirection] = useState(false);
   const [directionMessage, setDirectionMessage] = useState("");
@@ -17,8 +18,15 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
     if (!visible || readOnly) return;
     const request = new AbortController();
     setDirectionMessage("");
+    setHostMachine(null);
+    setCaptureDirection("");
     api("/settings/capture-direction", { cache: "no-store", signal: request.signal })
-      .then(({ direction }) => setCaptureDirection(direction))
+      .then(({ direction, machine_id, machine_name }) => {
+        if (!request.signal.aborted) {
+          setCaptureDirection(direction);
+          setHostMachine({ id: machine_id, name: machine_name });
+        }
+      })
       .catch(() => {
         if (!request.signal.aborted) setDirectionMessage("Arah capture gagal dimuat.");
       });
@@ -32,12 +40,12 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
   }, [directionMessage]);
 
   async function changeDirection(direction) {
-    if (direction === captureDirection || savingDirection) return;
+    if (!hostMachine || direction === captureDirection || savingDirection) return;
     setSavingDirection(true);
     setDirectionMessage("");
     try {
       const { direction: saved } = await api(
-        `/settings/capture-direction?direction=${encodeURIComponent(direction)}`, { method: "PUT" },
+        `/settings/capture-direction?direction=${encodeURIComponent(direction)}&machine_id=${encodeURIComponent(hostMachine.id)}`, { method: "PUT" },
       );
       setCaptureDirection(saved);
       setDirectionMessage(session?.running ? "Arah tersimpan. Restart sesi untuk menerapkan." : "Arah tersimpan.");
@@ -49,7 +57,7 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
   }
 
   const start = async () => {
-    if (starting || savingDirection) return;
+    if (!hostMachine || starting || savingDirection) return;
     if (session?.running && !confirm("Session masih berjalan. Hentikan sesi lama dan mulai sesi baru?")) return;
     setStarting(true);
     setSessionError("");
@@ -61,7 +69,7 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
         return;
       }
       if (session?.running) await post("/session/stop");
-      await post("/session/start");
+      await post(`/session/start?machine_id=${encodeURIComponent(hostMachine.id)}`);
       await onSessionChange();
     } catch (error) {
       setSessionError(error instanceof Error ? error.message : "Tidak dapat memulai sesi.");
@@ -83,12 +91,9 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
       <section className="panel min-w-0" aria-label="Kamera X-ray">
         {!readOnly && <div className="mb-5 grid gap-4 border-b border-[var(--border)] pb-4 md:grid-cols-[1fr_auto]">
           <div className="grid content-start gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold">Sesi X-ray</span>
-              <span className="muted text-xs">{session?.mode ?? "—"}</span>
-            </div>
+            {hostMachine?.name && <h3 className="text-sm font-extrabold break-words">{hostMachine.name}</h3>}
             <div className="flex flex-wrap gap-2">
-              <button className="btn-clay !px-4 !py-2 !text-xs" onClick={start} disabled={starting || savingDirection}>
+              <button className="btn-clay !px-4 !py-2 !text-xs" onClick={start} disabled={!hostMachine || starting || savingDirection}>
                 {starting ? "Menyiapkan…" : session?.running ? "Restart Session" : "Start Session"}
               </button>
               <button className="btn-clay-danger !px-4 !py-2 !text-xs" onClick={stop} disabled={starting}>

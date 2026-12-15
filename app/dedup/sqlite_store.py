@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS parcel_identity (
     hu_moments TEXT,
     crop_ref TEXT,
     crop_ref_side TEXT,
+    device_name TEXT,
     awb_id INTEGER,
     created_at TEXT NOT NULL,
     UNIQUE (batch_id, track_id)
@@ -162,8 +163,15 @@ CREATE TABLE IF NOT EXISTS clearance_type (
 CREATE INDEX IF NOT EXISTS ix_clearance_type_warehouse_hawb
     ON clearance_type (warehouse, hawb);
 CREATE TABLE IF NOT EXISTS xray_device (
-    warehouse TEXT NOT NULL PRIMARY KEY CHECK (warehouse IN ('cas', 'bgd')),
-    config TEXT NOT NULL
+    warehouse TEXT NOT NULL UNIQUE CHECK (warehouse IN ('cas', 'bgd')),
+    config TEXT NOT NULL,
+    device_name TEXT NOT NULL,
+    PRIMARY KEY (device_name)
+);
+CREATE TABLE IF NOT EXISTS xray_machine_catalog (
+    warehouse TEXT NOT NULL CHECK (warehouse IN ('cas', 'bgd')),
+    machine_id TEXT NOT NULL, name TEXT NOT NULL, config TEXT NOT NULL,
+    PRIMARY KEY (warehouse, machine_id)
 );
 CREATE TABLE IF NOT EXISTS label_print (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -173,6 +181,94 @@ CREATE TABLE IF NOT EXISTS label_print (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (mawb, hawb, part)
 );
+"""
+
+
+def _available_builtin_device_name(conn, warehouse, base_name="Mesin bawaan"):
+    names = {row[0] for row in conn.execute(
+        """SELECT lower(trim(name)) FROM xray_machine_catalog WHERE warehouse=?
+           UNION SELECT lower(trim(device_name)) FROM xray_device""",
+        (warehouse,),
+    )}
+    candidate = base_name
+    suffix = 1
+    while candidate.lower() in names:
+        suffix += 1
+        candidate = f"{base_name} {suffix}"
+    return candidate
+
+
+def _migrate_xray_device_primary_key(conn):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row[1]: row[5] for row in conn.execute("PRAGMA table_info(xray_device)")}
+        if columns.get("device_name") == 1 and not columns["warehouse"]:
+            return
+        conn.execute("DROP TRIGGER IF EXISTS unique_xray_catalog_device_name_insert")
+        conn.execute("DROP TRIGGER IF EXISTS unique_xray_catalog_device_name_update")
+        conn.execute("ALTER TABLE xray_device RENAME TO xray_device_previous")
+        conn.execute("""CREATE TABLE xray_device (
+            warehouse TEXT NOT NULL UNIQUE CHECK (warehouse IN ('cas', 'bgd')),
+            config TEXT NOT NULL,
+            device_name TEXT NOT NULL,
+            PRIMARY KEY (device_name)
+        )""")
+        previous_name = "device_name" if "device_name" in columns else "NULL"
+        for warehouse, config, name in conn.execute(
+            f"SELECT warehouse, config, {previous_name} FROM xray_device_previous ORDER BY ({previous_name} IS NULL), warehouse"
+        ):
+            if name is None:
+                name = _available_builtin_device_name(conn, warehouse)
+            elif conn.execute(
+                "SELECT 1 FROM xray_device WHERE lower(trim(device_name))=lower(trim(?))", (name,),
+            ).fetchone():
+                name = _available_builtin_device_name(conn, warehouse, f"{name} ({warehouse.upper()})")
+            conn.execute(
+                "INSERT INTO xray_device (warehouse, config, device_name) VALUES (?, ?, ?)", (warehouse, config, name),
+            )
+        conn.execute("DROP TABLE xray_device_previous")
+
+
+_XRAY_DEVICE_NAME_TRIGGERS = """
+CREATE UNIQUE INDEX IF NOT EXISTS unique_xray_device_normalized_name
+    ON xray_device (lower(trim(device_name)));
+
+CREATE TRIGGER IF NOT EXISTS unique_xray_default_device_name_insert
+BEFORE INSERT ON xray_device WHEN EXISTS (
+    SELECT 1 FROM xray_machine_catalog
+    WHERE warehouse = NEW.warehouse AND lower(trim(name)) = lower(trim(NEW.device_name))
+)
+BEGIN SELECT RAISE(ABORT, 'duplicate xray device name'); END;
+
+CREATE TRIGGER IF NOT EXISTS unique_xray_default_device_name_update
+BEFORE UPDATE OF device_name ON xray_device
+WHEN lower(trim(NEW.device_name)) IS NOT lower(trim(OLD.device_name)) AND EXISTS (
+    SELECT 1 FROM xray_machine_catalog
+    WHERE warehouse = NEW.warehouse AND lower(trim(name)) = lower(trim(NEW.device_name))
+)
+BEGIN SELECT RAISE(ABORT, 'duplicate xray device name'); END;
+
+CREATE TRIGGER IF NOT EXISTS unique_xray_catalog_device_name_insert
+BEFORE INSERT ON xray_machine_catalog WHEN EXISTS (
+    SELECT 1 FROM xray_device
+    WHERE warehouse = NEW.warehouse AND lower(trim(device_name)) = lower(trim(NEW.name))
+) OR EXISTS (
+    SELECT 1 FROM xray_machine_catalog
+    WHERE warehouse = NEW.warehouse AND machine_id <> NEW.machine_id
+      AND lower(trim(name)) = lower(trim(NEW.name))
+)
+BEGIN SELECT RAISE(ABORT, 'duplicate xray device name'); END;
+
+CREATE TRIGGER IF NOT EXISTS unique_xray_catalog_device_name_update
+BEFORE UPDATE OF name ON xray_machine_catalog
+WHEN lower(trim(NEW.name)) IS NOT lower(trim(OLD.name)) AND (
+    EXISTS (SELECT 1 FROM xray_device
+            WHERE warehouse = NEW.warehouse AND lower(trim(device_name)) = lower(trim(NEW.name)))
+    OR EXISTS (SELECT 1 FROM xray_machine_catalog
+               WHERE warehouse = NEW.warehouse AND machine_id <> NEW.machine_id
+                 AND lower(trim(name)) = lower(trim(NEW.name)))
+)
+BEGIN SELECT RAISE(ABORT, 'duplicate xray device name'); END;
 """
 
 
@@ -207,6 +303,8 @@ class SqliteStore(IdentityStore):
                     self._conn.execute(f"ALTER TABLE {name} RENAME TO {name}_bgd")
             self._conn.executescript(warehouse_sql(_SCHEMA, "bgd"))
             self._conn.executescript(warehouse_sql(_SCHEMA, "cas"))
+            _migrate_xray_device_primary_key(self._conn)
+            self._conn.executescript(_XRAY_DEVICE_NAME_TRIGGERS)
             columns = {row[1] for row in self._conn.execute("PRAGMA table_info(clearance_type)")}
             for column in ("tglawb", "nomor_aju", "pjt_code"):
                 if column not in columns:
@@ -253,6 +351,8 @@ class SqliteStore(IdentityStore):
                     cols = {r[1] for r in raw.execute(f"PRAGMA table_info({table})")}
                     if "crop_ref_side" not in cols:
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN crop_ref_side TEXT")
+                    if "device_name" not in cols:
+                        raw.execute(f"ALTER TABLE {table} ADD COLUMN device_name TEXT")
                 for table in ("awb_bgd", "awb_cas"):
                     cols = {r[1] for r in raw.execute(f"PRAGMA table_info({table})")}
                     if "hawb_number" not in cols:
@@ -368,8 +468,14 @@ class SqliteStore(IdentityStore):
                         captured_at TEXT,
                         crop_ref TEXT,
                         crop_ref_side TEXT,
+                        device_name TEXT,
                         PRIMARY KEY (warehouse, awb_id, queued_at)
                     )""")
+                    archive_columns = {row[1] for row in raw.execute("PRAGMA table_info(awb_rescan_archive)")}
+                    if "device_name" not in archive_columns:
+                        raw.execute("ALTER TABLE awb_rescan_archive ADD COLUMN device_name TEXT")
+                        for warehouse in ("bgd", "cas"):
+                            raw.execute(f"DROP TRIGGER IF EXISTS record_awb_rescan_archive_{warehouse}")
                     for warehouse in ("bgd", "cas"):
                         table = f"awb_{warehouse}"
                         parcel_table = f"parcel_identity_{warehouse}"
@@ -379,13 +485,15 @@ class SqliteStore(IdentityStore):
                                 AND NEW.rescan_queued_at IS NOT NULL
                             BEGIN
                                 INSERT OR IGNORE INTO awb_rescan_archive
+                                    (warehouse, awb_id, queued_at, captured_at, crop_ref, crop_ref_side, device_name)
                                 SELECT '{warehouse}', OLD.id, NEW.rescan_queued_at,
-                                       p.created_at, p.crop_ref, p.crop_ref_side
+                                       p.created_at, p.crop_ref, p.crop_ref_side, p.device_name
                                 FROM {parcel_table} p WHERE p.id = OLD.parcel_id
                                 AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL);
                             END""")
                         raw.execute(f"""INSERT OR IGNORE INTO awb_rescan_archive
-                            SELECT ?, a.id, a.rescan_queued_at, p.created_at, p.crop_ref, p.crop_ref_side
+                                (warehouse, awb_id, queued_at, captured_at, crop_ref, crop_ref_side, device_name)
+                            SELECT ?, a.id, a.rescan_queued_at, p.created_at, p.crop_ref, p.crop_ref_side, p.device_name
                             FROM {table} a JOIN {parcel_table} p ON p.id = a.parcel_id
                             WHERE a.status = 'REWAITING' AND a.rescan_queued_at IS NOT NULL
                             AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)""",
@@ -498,16 +606,67 @@ class SqliteStore(IdentityStore):
 
         return await asyncio.to_thread(run)
 
-    async def save_xray_device(self, warehouse: str, config: str, *, overwrite: bool = True) -> None:
+    async def save_xray_device(self, warehouse: str, config: str, *, overwrite: bool = True, device_name: str | None = None) -> None:
         def run():
             with self._lock, self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT device_name FROM xray_device WHERE warehouse=?", (warehouse,)).fetchone()
+                if row is not None:
+                    if overwrite:
+                        conn.execute(
+                            "UPDATE xray_device SET config=?, device_name=COALESCE(?, device_name) WHERE warehouse=?",
+                            (config, device_name, warehouse),
+                        )
+                    return
+                name = device_name if device_name is not None else _available_builtin_device_name(conn, warehouse)
                 conn.execute(
-                    """INSERT INTO xray_device (warehouse, config) VALUES (?, ?)
-                       ON CONFLICT (warehouse) DO UPDATE SET config=excluded.config WHERE ?""",
-                    (warehouse, config, overwrite),
+                    "INSERT INTO xray_device (warehouse, config, device_name) VALUES (?, ?, ?)",
+                    (warehouse, config, name),
                 )
 
         await asyncio.to_thread(run)
+
+    async def list_xray_machines(self, warehouse: str) -> list[dict]:
+        def run():
+            with self._lock:
+                return [dict(row) for row in self._connect().execute(
+                    "SELECT machine_id, name, config FROM xray_machine_catalog WHERE warehouse=? ORDER BY machine_id",
+                    (warehouse,),
+                )]
+        return await asyncio.to_thread(run)
+
+    async def get_xray_machine(self, warehouse: str, machine_id: str) -> dict | None:
+        def run():
+            with self._lock:
+                conn = self._connect()
+                if machine_id == "DEFAULT":
+                    row = conn.execute(
+                        "SELECT 'DEFAULT' AS machine_id, device_name AS name, config FROM xray_device WHERE warehouse=?",
+                        (warehouse,),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "SELECT machine_id, name, config FROM xray_machine_catalog WHERE warehouse=? AND machine_id=?",
+                        (warehouse, machine_id),
+                    ).fetchone()
+                return dict(row) if row else None
+        return await asyncio.to_thread(run)
+
+    async def write_xray_machine(self, warehouse: str, machine_id: str, name: str, config: str,
+                                 *, create: bool = False) -> bool:
+        def run():
+            with self._lock, self._connect() as conn:
+                if create:
+                    return conn.execute(
+                        """INSERT INTO xray_machine_catalog (warehouse, machine_id, name, config)
+                           VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                        (warehouse, machine_id, name, config),
+                    ).rowcount == 1
+                return conn.execute(
+                    "UPDATE xray_machine_catalog SET name=?, config=? WHERE warehouse=? AND machine_id=?",
+                    (name, config, warehouse, machine_id),
+                ).rowcount == 1
+        return await asyncio.to_thread(run)
 
     async def list_clearance_types(self, pjt_code: str | None = None):
         def run():
@@ -739,6 +898,7 @@ class SqliteStore(IdentityStore):
             hu_moments=json.loads(row["hu_moments"]) if row["hu_moments"] else [],
             crop_ref=row["crop_ref"],
             crop_ref_side=row["crop_ref_side"],
+            device_name=row["device_name"],
             awb_id=row["awb_id"],
             awb_number=awb_number,
             created_at=datetime.fromisoformat(row["created_at"]) if row["created_at"] else None,
@@ -772,14 +932,14 @@ class SqliteStore(IdentityStore):
         def run():
             with self._lock:
                 rows = self._connect().execute(
-                    "SELECT id, batch_id, track_id, status, idx, sim_score, crop_ref, crop_ref_side, created_at "
+                    "SELECT id, batch_id, track_id, status, idx, sim_score, crop_ref, crop_ref_side, created_at, device_name "
                     "FROM parcel_identity WHERE id IN (SELECT value FROM json_each(?))",
                     (json.dumps(identity_ids),),
                 ).fetchall()
             return {row["id"]: IdentityRecord(
                 id=row["id"], batch_id=row["batch_id"], track_id=row["track_id"],
                 status=row["status"], idx=row["idx"], sim_score=row["sim_score"],
-                crop_ref=row["crop_ref"], crop_ref_side=row["crop_ref_side"],
+                crop_ref=row["crop_ref"], crop_ref_side=row["crop_ref_side"], device_name=row["device_name"],
                 created_at=datetime.fromisoformat(row["created_at"]) if row["created_at"] else None,
             ) for row in rows}
 
@@ -875,6 +1035,7 @@ class SqliteStore(IdentityStore):
         sim_score: float | None = None,
         duplicate_of: int | None = None,
         review_reason: str | None = None,
+        device_name: str | None = None,
     ) -> IdentityRecord:
         return await asyncio.to_thread(
             self._insert_identity_sync,
@@ -889,6 +1050,7 @@ class SqliteStore(IdentityStore):
             sim_score=sim_score,
             duplicate_of=duplicate_of,
             review_reason=review_reason,
+            device_name=device_name,
         )
 
     def _insert_identity_sync(
@@ -905,6 +1067,7 @@ class SqliteStore(IdentityStore):
         sim_score: float | None,
         duplicate_of: int | None,
         review_reason: str | None,
+        device_name: str | None = None,
     ) -> IdentityRecord:
         with self._lock:
             conn = self._connect()
@@ -916,8 +1079,8 @@ class SqliteStore(IdentityStore):
                     """
                     INSERT INTO parcel_identity
                         (id, batch_id, track_id, status, duplicate_of, sim_score, review_reason,
-                         model_name, model_version, area, aspect_ratio, hu_moments, crop_ref, created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                         model_name, model_version, area, aspect_ratio, hu_moments, crop_ref, created_at, device_name)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         self._next_identity_id(), batch_id,
@@ -933,6 +1096,7 @@ class SqliteStore(IdentityStore):
                         json.dumps(shape.hu),
                         crop_ref,
                         self._now(),
+                        device_name,
                     ),
                 )
                 identity_id = cur.lastrowid
@@ -1000,8 +1164,8 @@ class SqliteStore(IdentityStore):
                     """
                     INSERT INTO parcel_identity
                         (id, batch_id, track_id, idx, status, sim_score, model_name, model_version,
-                         area, aspect_ratio, hu_moments, crop_ref, created_at, crop_ref_side)
-                    VALUES (?,?,?,?,'NEW',?,?,?,?,?,?,?,?,?)
+                         area, aspect_ratio, hu_moments, crop_ref, created_at, crop_ref_side, device_name)
+                    VALUES (?,?,?,?,'NEW',?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         self._next_identity_id(), kw["batch_id"],
@@ -1016,6 +1180,7 @@ class SqliteStore(IdentityStore):
                         kw["crop_ref"],
                         self._now(),
                         kw.get("crop_ref_side"),
+                        kw.get("device_name"),
                     ),
                 )
                 identity_id = cur.lastrowid
@@ -1311,7 +1476,7 @@ class SqliteStore(IdentityStore):
         def lookup():
             with self._lock:
                 return [dict(row) for row in self._connect().execute(
-                    """SELECT queued_at, captured_at, crop_ref, crop_ref_side FROM awb_rescan_archive
+                    """SELECT queued_at, captured_at, crop_ref, crop_ref_side, device_name FROM awb_rescan_archive
                        WHERE warehouse=? AND awb_id=? ORDER BY queued_at DESC""",
                     (warehouse, awb_id),
                 )]

@@ -254,6 +254,10 @@ def test_bc_account_has_warehouse_scoped_label_access(client, warehouse):
     assert client.delete("/api/awb/1?force=true").status_code == 403
     assert client.post("/api/session/start").status_code == 403
     assert client.get("/api/settings/tunnels").status_code == 403
+    assert client.get(f"/{warehouse}/settings", follow_redirects=False).status_code == 200
+    assert client.get("/api/auth/mfa").json() == {"enabled": False}
+    assert client.post("/api/auth/mfa/setup", json={"current_password": "test-bc-password"}).status_code == 200
+    assert client.post("/api/auth/credentials", json={"current_password": "test-bc-password"}).status_code == 400
     from app.warehouse import current_warehouse
 
     async def list_labels():
@@ -1043,3 +1047,67 @@ def test_bootstrap_does_not_recreate_renamed_operator(client):
     asyncio.run(store.initialize())
     assert asyncio.run(store.get(old_email)) is None
     assert asyncio.run(store.get(new_email))["role"] == "operator"
+
+
+def test_optional_web_mfa_enrollment_login_recovery_and_disable(client, monkeypatch):
+    import time
+
+    from app import mfa
+
+    now = int(time.time())
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(mfa, "time", clock)
+    credentials = {"email": "cas@paratekno.com", "password": "admin123"}
+    assert client.post("/api/auth/web-login", json=credentials).json()["authenticated"]
+    assert client.get("/api/auth/mfa").json() == {"enabled": False}
+    old_session = client.cookies.get("cv_session")
+    setup = client.post("/api/auth/mfa/setup", json={"current_password": "admin123"}).json()
+    assert setup["uri"].startswith("otpauth://totp/")
+    activation_code = mfa.totp(setup["secret"], now // 30)
+    enabled = client.post("/api/auth/mfa/enable", json={"enrollment": setup["enrollment"], "code": activation_code})
+    assert enabled.status_code == 200
+    recovery_code = enabled.json()["recovery_codes"][0]
+    user = asyncio.run(client.app.state.auth_store.get(credentials["email"]))
+    assert setup["secret"] not in user["mfa_state"]
+    assert recovery_code not in user["mfa_state"]
+
+    client.cookies.clear()
+    client.cookies.set("cv_session", old_session, domain="testserver.local", path="/")
+    assert not client.get("/api/auth/session").json()["authenticated"]
+    client.cookies.clear()
+    assert client.post("/api/auth/login", json=credentials).status_code == 403
+    pending = client.post("/api/auth/web-login", json=credentials)
+    assert pending.json()["mfa_required"] and "set-cookie" not in pending.headers
+    assert not client.get("/api/auth/session").json()["authenticated"]
+    proof = {"challenge": pending.json()["challenge"], "code": activation_code}
+    assert client.post("/api/auth/web-mfa", json=proof).status_code == 401
+    now += 30
+    proof["code"] = mfa.totp(setup["secret"], now // 30)
+    assert client.post("/api/auth/web-mfa", json=proof).json()["authenticated"]
+    assert client.post("/api/auth/web-mfa", json=proof).status_code == 409
+
+    client.cookies.clear()
+    pending = client.post("/api/auth/web-login", json=credentials).json()
+    assert client.post("/api/auth/web-mfa", json={
+        "challenge": pending["challenge"], "code": recovery_code,
+    }).json()["authenticated"]
+    client.cookies.clear()
+    pending = client.post("/api/auth/web-login", json=credentials).json()
+    assert client.post("/api/auth/web-mfa", json={
+        "challenge": pending["challenge"], "code": recovery_code,
+    }).status_code == 401
+
+    # The full flow uses more attempts than a single user normally makes in five minutes.
+    client.app.state.mfa_limiter = type(client.app.state.mfa_limiter)()
+    now += 30
+    current_code = mfa.totp(setup["secret"], now // 30)
+    assert client.post("/api/auth/web-mfa", json={
+        "challenge": pending["challenge"], "code": current_code,
+    }).json()["authenticated"]
+    now += 30
+    disabled = client.post("/api/auth/mfa/disable", json={
+        "current_password": "admin123", "code": mfa.totp(setup["secret"], now // 30),
+    })
+    assert disabled.json() == {"enabled": False}
+    assert client.get("/api/auth/session").json()["authenticated"]
+    assert client.post("/api/auth/login", json=credentials).json()["authenticated"]

@@ -5,14 +5,14 @@ import re
 ROLE_MENUS = {
     "admin": ("/users", "/clearance-import-history", "/label-import-history"),
     "operator": ("/dashboard", "/live", "/awb", "/matrix", "/daily-report", "/labels", "/clearance-type", "/settings"),
-    "bc": ("/dashboard", "/live", "/awb", "/matrix", "/labels"),
+    "bc": ("/dashboard", "/live", "/awb", "/matrix", "/labels", "/settings"),
     "label_print": ("/labels", "/clearance-type"),
     "pjt_label_print": ("/labels", "/clearance-type", "/settings"),
 }
 READ_ONLY_MENUS = ("/dashboard", "/awb", "/matrix", "/labels", "/clearance-type")
 GRANTABLE_MENUS = {
     **ROLE_MENUS,
-    "bc": (*READ_ONLY_MENUS, "/live", "/daily-report"),
+    "bc": (*READ_ONLY_MENUS, "/live", "/daily-report", "/settings"),
     "label_print": READ_ONLY_MENUS,
     "pjt_label_print": (*READ_ONLY_MENUS, "/settings"),
 }
@@ -28,7 +28,7 @@ def allowed_menus(user):
     custom = user.get("menu_access")
     if custom is None:
         return ROLE_MENUS.get(role, ())
-    return tuple(menu for menu in GRANTABLE_MENUS.get(role, ()) if menu in custom)
+    return tuple(menu for menu in GRANTABLE_MENUS.get(role, ()) if menu in custom or (role == "bc" and menu == "/settings"))
 
 
 def page_allowed(path, menus):

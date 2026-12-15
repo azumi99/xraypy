@@ -83,6 +83,8 @@ class AuthStore:
                     self.sqlite.execute("ALTER TABLE auth_users DROP COLUMN warehouse_roles")
                 if "original_email" not in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:
                     self.sqlite.execute("ALTER TABLE auth_users ADD COLUMN original_email TEXT")
+                if "mfa_state" not in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:
+                    self.sqlite.execute("ALTER TABLE auth_users ADD COLUMN mfa_state TEXT")
                 self.sqlite.executemany(
                     "INSERT OR IGNORE INTO auth_users (email, password_hash, access, role) "
                     "SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM auth_users WHERE original_email=?)",
@@ -122,16 +124,33 @@ class AuthStore:
 
     async def get(self, email):
         if self.sqlite is not None:
-            row = self.sqlite.execute("SELECT email, password_hash, access, role, active, session_version, pjt_code, menu_access FROM auth_users WHERE email = ?", (email,)).fetchone()
+            row = self.sqlite.execute("SELECT email, password_hash, access, role, active, session_version, pjt_code, menu_access, mfa_state FROM auth_users WHERE email = ?", (email,)).fetchone()
             if row is None:
                 return None
-            keys = ("email", "password_hash", "access", "role", "active", "session_version", "pjt_code", "menu_access")
+            keys = ("email", "password_hash", "access", "role", "active", "session_version", "pjt_code", "menu_access", "mfa_state")
             result = dict(zip(keys, row, strict=True))
             result["menu_access"] = json.loads(result["menu_access"]) if result["menu_access"] is not None else None
             return result
         async with self.store._pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT email, password_hash, access, role, active, session_version, pjt_code, menu_access FROM cv.auth_users WHERE email = $1", email)
+            row = await conn.fetchrow("SELECT email, password_hash, access, role, active, session_version, pjt_code, menu_access, mfa_state FROM cv.auth_users WHERE email = $1", email)
             return dict(row) if row else None
+
+    async def update_mfa(self, user, state, *, revoke_sessions=False):
+        args = (state, int(revoke_sessions), user["email"], user["session_version"], user["mfa_state"])
+        if self.sqlite is not None:
+            with self.sqlite:
+                return self.sqlite.execute(
+                    """UPDATE auth_users SET mfa_state=?, session_version=session_version+?
+                       WHERE email=? AND session_version=? AND active AND mfa_state IS ?""",
+                    args,
+                ).rowcount == 1
+        async with self.store._pool.acquire() as conn:
+            return await conn.fetchval(
+                """UPDATE cv.auth_users SET mfa_state=$1, session_version=session_version+$2
+                   WHERE email=$3 AND session_version=$4 AND active
+                     AND mfa_state IS NOT DISTINCT FROM $5 RETURNING email""",
+                *args,
+            ) is not None
 
     async def list_users(self):
         if self.sqlite is not None:

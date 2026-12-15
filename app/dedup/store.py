@@ -68,6 +68,7 @@ class IdentityRecord:
     awb_id: int | None = None
     awb_number: str | None = None
     created_at: datetime | None = None
+    device_name: str | None = None
 
 
 @dataclass(slots=True)
@@ -126,7 +127,17 @@ class IdentityStore(ABC):
     async def get_xray_device(self, warehouse: str) -> str | None: ...
 
     @abstractmethod
-    async def save_xray_device(self, warehouse: str, config: str, *, overwrite: bool = True) -> None: ...
+    async def save_xray_device(self, warehouse: str, config: str, *, overwrite: bool = True, device_name: str | None = None) -> None: ...
+
+    @abstractmethod
+    async def list_xray_machines(self, warehouse: str) -> list[dict]: ...
+
+    @abstractmethod
+    async def get_xray_machine(self, warehouse: str, machine_id: str) -> dict | None: ...
+
+    @abstractmethod
+    async def write_xray_machine(self, warehouse: str, machine_id: str, name: str, config: str,
+                                 *, create: bool = False) -> bool: ...
 
     # -- parcels ----------------------------------------------------------
     @abstractmethod
@@ -184,6 +195,7 @@ class IdentityStore(ABC):
         sim_score: float | None = None,
         duplicate_of: int | None = None,
         review_reason: str | None = None,
+        device_name: str | None = None,
     ) -> IdentityRecord:
         """Insert without idx (REVIEW / DUPLICATE). embedding may be None when
         inference failed (stored as NULL; searches skip NULL rows)."""
@@ -203,6 +215,7 @@ class IdentityStore(ABC):
         require_awb: bool,
         crop_ref_side: str | None = None,
         rescan_awb_id: int | None = None,
+        device_name: str | None = None,
     ) -> tuple[IdentityRecord, AwbRecord | None]:
         """Atomically: lock batch -> next idx -> insert NEW -> pair next WAITING AWB."""
 

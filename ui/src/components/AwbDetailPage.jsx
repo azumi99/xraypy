@@ -347,7 +347,7 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                     <dl className="awb-info-list">
                       {[
                         ["Parcel ID", parcel.id], ["Idx / seq track", `${parcel.idx ?? "—"} / ${parcel.track_id ?? "—"}`],
-                        ["Status paket", parcel.status], ["Batch", parcel.batch_id],
+                        ["Status paket", parcel.status], ["Batch", parcel.batch_id], ["Mesin X-ray", parcel.device_name],
                         ["Similarity", parcel.sim_score != null ? Number(parcel.sim_score).toFixed(4) : null],
                       ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}
                     </dl>
@@ -362,9 +362,14 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                       <summary>Arsip Foto X-ray ({archive.length})</summary>
                       {archive.map((entry) => (
                         <div key={entry.queued_at ?? entry.id} className="mt-2 space-y-1">
-                          {(entry.captured_at || entry.queued_at) && <p className="muted text-xs">
-                            {formatTableDateTime(Date.parse(entry.captured_at ?? entry.queued_at))} WIB
-                          </p>}
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
+                            {(entry.captured_at || entry.queued_at) && <span className="muted">
+                              {formatTableDateTime(Date.parse(entry.captured_at ?? entry.queued_at))} WIB
+                            </span>}
+                            <span className="min-w-0 break-words">
+                              <span className="muted">Mesin X-ray</span> <strong>{entry.device_name || "—"}</strong>
+                            </span>
+                          </div>
                           <div className="grid grid-cols-2 gap-2">
                             {[["Tampak Atas", entry.crop_ref], ["Tampak Samping", entry.crop_ref_side]].map(([label, ref]) => (
                               <div key={label} className="min-w-0">

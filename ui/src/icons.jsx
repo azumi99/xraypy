@@ -24,6 +24,14 @@ export const VideoIcon = () => (
   </svg>
 );
 
+export const XrayMachineIcon = () => (
+  <svg {...base} aria-hidden="true">
+    <rect x="5" y="3" width="14" height="15" rx="2" />
+    <path d="M8 14V8a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6M2 14h20M8 18v3m8-3v3" />
+    <path d="m12 9-1 2h2l-1 2" />
+  </svg>
+);
+
 export const QueueIcon = () => (
   <svg {...base} aria-hidden="true">
     <path d="M11 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v2" />

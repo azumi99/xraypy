@@ -63,6 +63,9 @@ async def test_rescan_request_and_qr_requeue_replace_capture(app, store, monkeyp
     from app.awb import router as router_module
 
     monkeypatch.setattr(router_module, "mawb_candidates", AsyncMock(return_value=["MASTER"]))
+    monkeypatch.setattr(router_module, "fetch_cas_bc11", AsyncMock(return_value={}))
+    first_device = f"{warehouse.upper()}-XRAY-01"
+    second_device = f"{warehouse.upper()}-XRAY-02"
     token = warehouse_context.set(warehouse)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
@@ -74,7 +77,10 @@ async def test_rescan_request_and_qr_requeue_replace_capture(app, store, monkeyp
             capture = dict(embedding=np.ones(8, dtype=np.float32), model_name="test", model_version="1",
                            shape=ShapeFeatures(area=500, aspect_ratio=2, hu=[0] * 7),
                            sim_score=None, require_awb=True, track_id=1)
-            original, _ = await store.finalize_new(batch_id="first", crop_ref="first/top.png", crop_ref_side="first/side.png", **capture)
+            original, _ = await store.finalize_new(
+                batch_id="first", crop_ref="first/top.png", crop_ref_side="first/side.png", device_name=first_device, **capture,
+            )
+            assert original.device_name == first_device
             old_check = (await client.post("/api/awb/qr-check", json=qr)).json()
             result = (await client.post(path, json=form)).json()
             assert result["status"] == "RESCAN"
@@ -118,6 +124,7 @@ async def test_rescan_request_and_qr_requeue_replace_capture(app, store, monkeyp
             assert len(archive) == 1
             assert archive[0]["crop_ref"] == "first/top.png"
             assert archive[0]["crop_ref_side"] == "first/side.png"
+            assert archive[0]["device_name"] == first_device
             notice = (await client.get("/api/notifications")).json()["items"]
             assert [(row["notification_id"], row["status"]) for row in notice] == [(notification_id, "REWAITING")]
             assert len(await store.list_awbs()) == 1
@@ -126,7 +133,7 @@ async def test_rescan_request_and_qr_requeue_replace_capture(app, store, monkeyp
             monkeypatch.setattr(store, "find_similar", AsyncMock(return_value=[SimilarMatch(original, 1.0, 0)]))
             decision = await DedupService(app.state.settings, worker, store).process_parcel(
                 batch_id="second", track_id=1, crop_ref="second/top.png", shape=capture["shape"],
-                crop_bgra=np.ones((100, 100, 4), dtype=np.uint8),
+                crop_bgra=np.ones((100, 100, 4), dtype=np.uint8), device_name=second_device,
             )
             updated, paired = decision.record, decision.awb
             assert paired.id == awb["id"] and paired.status == "PAIRED"
@@ -135,6 +142,10 @@ async def test_rescan_request_and_qr_requeue_replace_capture(app, store, monkeyp
             paired_detail = (await client.get(detail_path)).json()
             assert paired_detail["rescan_archive"] == archive
             assert paired_detail["parcel"]["crop_ref"] == "second/top.png"
+            assert paired_detail["parcel"]["device_name"] == second_device
+            table_detail = (await client.get(detail_path, params={"include_table": "true"})).json()
+            assert table_detail["parcel"]["device_name"] == second_device
+            assert table_detail["rescan_archive"][0]["device_name"] == first_device
             assert (await client.get("/api/awb/rescans")).json()["items"] == []
             assert (await client.get("/api/notifications")).json()["items"] == []
             assert (await client.post("/api/awb", json=payload)).status_code == 409

@@ -153,6 +153,7 @@ def test_independent_side_pairing_and_color_crops(tmp_path, monkeypatch):
         dedup.store.add_side_capture = AsyncMock(side_effect=add_side_capture)
 
         async def process_parcel(**kwargs):
+            assert kwargs["device_name"] == "BGD-XRAY-01"
             await gates[kwargs["track_id"]].wait()
             i = kwargs["track_id"]
             processed.append(i)
@@ -162,6 +163,7 @@ def test_independent_side_pairing_and_color_crops(tmp_path, monkeypatch):
         dedup.process_parcel = process_parcel
         pipeline = Pipeline(Settings(crop_dir=tmp_path, track_roi={"top_start": 0, "top_end": 1, "side_start": 0, "side_end": 1}), dedup, MagicMock(), MagicMock())
         pipeline.session.batch_id = "batch"
+        pipeline.session.machine_name = "BGD-XRAY-01"
         pipeline._apply_decision = AsyncMock()
         pipeline._bus.publish = AsyncMock()
         top = np.zeros((100, 400, 3), dtype=np.uint8)

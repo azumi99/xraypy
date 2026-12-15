@@ -230,6 +230,7 @@ class Settings(BaseSettings):
     stream_token: str | None = None
     login_password: str | None = None
     jwt_secret: str | None = None
+    mfa_secret: str | None = None
     bc_bgd_password: str | None = None
     bc_cas_password: str | None = None
     label_print_bgd_password: str | None = None

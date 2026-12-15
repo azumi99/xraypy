@@ -183,6 +183,8 @@ class SessionState:
     started_at: float | None = None
     parcel_count: int = 0
     last_error: str | None = None
+    machine_id: str | None = None
+    machine_name: str | None = None
 
 
 class Pipeline:
@@ -237,7 +239,7 @@ class Pipeline:
         )
 
     # -- session lifecycle --------------------------------------------------
-    async def start_session(self) -> str:
+    async def start_session(self, *, machine: dict | None = None) -> str:
         if self.session.running:
             # stale session (crashed loop task) -> clean up and start fresh
             if self._task is not None and not self._task.done():
@@ -248,13 +250,20 @@ class Pipeline:
         from .config import XrayMachineConfig
 
         if self._settings.pipeline_mode == "track":
-            stored = await self._dedup.store.get_xray_device(current_warehouse())
-            config = self._settings.xray_machine if stored is None else XrayMachineConfig.model_validate_json(stored)
+            if machine is None:
+                stored = await self._dedup.store.get_xray_device(current_warehouse())
+                config = self._settings.xray_machine if stored is None else XrayMachineConfig.model_validate_json(stored)
+            else:
+                config = machine["config"]
             self._reverse_capture = config.capture_direction == "right_to_left"
         batch_id = new_batch_id()
         if current_warehouse() == "cas":
             batch_id = f"cas/{batch_id}"
-        self.session = SessionState(batch_id=batch_id, running=True, started_at=time.time())
+        self.session = SessionState(
+            batch_id=batch_id, running=True, started_at=time.time(),
+            machine_id=machine["machine_id"] if machine else None,
+            machine_name=machine["name"] if machine else None,
+        )
         self.overlays.clear()
         self._tracker.reset()
         self._track_states.clear()
@@ -420,6 +429,7 @@ class Pipeline:
         self, parcel, roi_shape: tuple[int, ...], roi_side: np.ndarray | None = None, captured_at=None
     ) -> None:
         batch_id = self.session.batch_id or "no-batch"
+        device_name = self.session.machine_name
         s = self._settings.strip
         try:
             bgra, _polygon = await asyncio.to_thread(
@@ -459,6 +469,7 @@ class Pipeline:
                 track_id=parcel.seq,
                 crop_bgra=bgra,
                 crop_ref=crop_rel,
+                device_name=device_name,
             )
         except Exception:  # noqa: BLE001 — absolute last resort
             logger.exception("dedup decision crashed for seq %d", parcel.seq)
@@ -1164,6 +1175,7 @@ class Pipeline:
                     previous.add_done_callback(lambda _: completed.set_result(None))
 
     async def _handle_track_parcel(self, det, frame, side, batch_id) -> None:
+        device_name = self.session.machine_name if batch_id == self.session.batch_id else None
         """Crop original pixels around the parcel, then run dedup and AWB pairing."""
         batch_id = batch_id or "no-batch"
         x1, y1, x2, y2 = det.bbox
@@ -1211,6 +1223,7 @@ class Pipeline:
                 crop_bgra=bgra,
                 crop_ref=crop_rel,
                 crop_ref_side=side_ref,
+                device_name=device_name,
             )
         except Exception:  # noqa: BLE001
             logger.exception("dedup decision crashed for parcel %s", det.parcel_id)

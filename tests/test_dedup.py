@@ -24,7 +24,8 @@ async def test_identical_parcel_is_duplicate_without_idx(dedup, store):
     await store.insert_awb("AWB-001")
     first = await dedup.process_parcel(batch_id="b1", track_id=1, crop_bgra=make_bgra(seed=42))
     assert first.status == "NEW"
-    second = await dedup.process_parcel(batch_id="b1", track_id=2, crop_bgra=make_bgra(seed=42))
+    second = await dedup.process_parcel(batch_id="b1", track_id=2, crop_bgra=make_bgra(seed=42), device_name="BGD-XRAY-01")
+    assert second.record.device_name == "BGD-XRAY-01"
     assert second.status == "DUPLICATE"
     assert second.record.idx is None
     assert second.record.duplicate_of == first.record.id

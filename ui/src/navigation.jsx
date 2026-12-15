@@ -12,7 +12,7 @@ const TABS = [
   { path: "/users", roles: ["admin"], label: "Manajemen User", icon: <SettingsIcon /> },
   { path: "/clearance-import-history", roles: ["admin"], label: "Riwayat Upload AJU", icon: <ClearanceIcon /> },
   { path: "/label-import-history", roles: ["admin"], label: "Riwayat Import Print Label", icon: <PrinterIcon /> },
-  { path: "/settings", roles: ["operator"], label: "Setting", icon: <SettingsIcon /> },
+  { path: "/settings", roles: ["operator", "bc"], label: "Setting", icon: <SettingsIcon /> },
 ];
 
 export const PAGE_TITLES = Object.fromEntries(TABS.map(({ path, label }) => [path, label]));
@@ -25,14 +25,14 @@ export function grantableMenus(role = "operator") {
   if (role === "operator" || role === "admin") return menusForRole(role);
   if (role === "bc" || role === "label_print") {
     return TABS.filter(({ path }) => ["/dashboard", "/awb", "/matrix", "/labels", "/clearance-type"].includes(path)
-      || (role === "bc" && ["/live", "/daily-report"].includes(path)) || (role === "label_print" && path === "/settings"));
+      || (role === "bc" && ["/live", "/daily-report", "/settings"].includes(path)) || (role === "label_print" && path === "/settings"));
   }
   return [];
 }
 
 export function menusForUser(user) {
   const menus = user.menu_access == null ? menusForRole(user.role)
-    : grantableMenus(user.role).filter((menu) => user.menu_access.includes(menu.path));
+    : grantableMenus(user.role).filter((menu) => user.menu_access.includes(menu.path) || (user.role === "bc" && menu.path === "/settings"));
   if (user.role !== "label_print") return menus;
   if (!user.pjt_code) return menus.filter(({ path }) => path !== "/settings");
   return user.menu_access == null ? [...menus, TABS.find(({ path }) => path === "/settings")] : menus;

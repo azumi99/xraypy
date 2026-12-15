@@ -31,6 +31,7 @@ from .events import EventBus
 from .labels import router as labels_router
 from .clearance import router as clearance_router
 from .login_rate_limit import LoginRateLimiter
+from .mfa import CHALLENGE_PATH, challenge_response, router as mfa_router
 from .manifest_tunnels import manifest_tunnels
 from .pipeline import Pipeline
 from .notifications import (
@@ -45,6 +46,7 @@ from .security import (
     current_session_user,
     identity,
     issue_session,
+    login_response,
     public_user,
     require_operator,
     same_origin,
@@ -53,6 +55,7 @@ from .security import (
 )
 from .sources import SourceManager
 from .warehouse import warehouse_context
+from .xray_machines import HostMachineDefaults
 
 logger = logging.getLogger(__name__)
 
@@ -195,9 +198,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="cv-service", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
+    app.state.host_machine_defaults = HostMachineDefaults(settings.sqlite_path)
     app.state.revoked_jtis: set[str] = set()
     login_limiter = LoginRateLimiter()
     credentials_limiter = LoginRateLimiter()
+    app.state.mfa_limiter = LoginRateLimiter()
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -225,7 +230,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.state.validated_user = user
             request.state.auth_role = session_user["role"] if session_user else None
             request.state.label_pjt_code = session_user.get("pjt_code") if session_user else None
-            if path not in ("/api/auth/login", "/api/auth/web-login", "/api/auth/captcha", "/api/auth/session", "/api/auth/logout") and not user:
+            if path not in ("/api/auth/login", "/api/auth/web-login", "/api/auth/captcha", "/api/auth/session", "/api/auth/logout", CHALLENGE_PATH) and not user:
                 return JSONResponse({"detail": "authentication required"}, status_code=401)
             if monitor and (path in ("/api/session/start", "/api/session/stop", "/api/sources")
                             or path.startswith("/api/dedup/")):
@@ -277,7 +282,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     response = await call_next(request)
                 finally:
                     warehouse_context.reset(context_token)
-                if path not in ("/api/auth/warehouse", "/api/auth/credentials", "/api/auth/logout") and claims["exp"] - time.time() < REFRESH_AFTER:
+                if ("set-cookie" not in response.headers
+                    and path not in ("/api/auth/warehouse", "/api/auth/credentials", "/api/auth/logout",
+                                     "/api/auth/login", "/api/auth/web-login", CHALLENGE_PATH, "/api/auth/mfa/setup")
+                    and claims["exp"] - time.time() < REFRESH_AFTER):
                     # Sliding refresh: sesi aktif tidak pernah kedaluwarsa;
                     # masa berlaku mutlak tetap 3 bulan per token.
                     token, fresh = issue_session(settings, session_user)
@@ -312,7 +320,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def change_credentials(request: Request, body: AccountCredentials):
         claims = session_claims(request)
         user = await current_session_user(request, claims)
-        if not user or user["role"] not in ("operator", "pjt_label_print") or "/settings" not in allowed_menus(user):
+        if not user or user["role"] not in ("operator", "pjt_label_print", "bc") or "/settings" not in allowed_menus(user):
             raise HTTPException(403, "Akses pengaturan akun tidak tersedia.")
         email = body.email or user["email"]
         if email == user["email"] and not body.new_password:
@@ -393,10 +401,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return JSONResponse({"detail": "warehouse access unavailable"}, status_code=403)
         if not web and user.get("role") != "operator":
             return JSONResponse({"detail": "Login mobile hanya untuk operator."}, status_code=403)
-        token, _claims = issue_session(settings, user)
-        response = JSONResponse({"authenticated": True, "user": public_user(user)}, headers={"Cache-Control": "no-store"})
-        response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="strict", secure=request.url.scheme == "https", path="/")
-        return response
+        if user.get("mfa_state") is not None:
+            if not web:
+                raise HTTPException(403, "Akun ini memakai MFA. Masuk melalui web.")
+            return challenge_response(request, user)
+        return login_response(request, user)
 
     @app.post("/api/auth/logout")
     async def logout(request: Request):
@@ -412,6 +421,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .users import router as users_router
     from .live_monitor import router as live_monitor_router
     app.include_router(users_router, prefix="/api")
+    app.include_router(mfa_router, prefix="/api")
     app.include_router(live_monitor_router, prefix="/api")
     app.include_router(daily_report_router, prefix="/api")
     app.include_router(awb_router, prefix="/api")
@@ -518,7 +528,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ):
             if not (account and account["role"] == "pjt_label_print" and full_path == f"{user['access']}/settings"):
                 return RedirectResponse(f"/{user['access']}/labels", headers={"Cache-Control": "no-store"})
-        if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|live|awb(?:/[0-9]+)?|matrix|labels(?:/guide)?", page):
+        if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|live|awb(?:/[0-9]+)?|matrix|settings|labels(?:/guide)?", page):
             return RedirectResponse(f"/{user['access']}/dashboard", headers={"Cache-Control": "no-store"})
         return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
 

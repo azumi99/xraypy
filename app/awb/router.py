@@ -143,6 +143,7 @@ def _dump_with_parcel(a, rec) -> dict[str, Any]:
             "track_id": rec.track_id,
             "crop_ref": rec.crop_ref,
             "crop_ref_side": rec.crop_ref_side,
+            "device_name": rec.device_name,
             "sim_score": rec.sim_score,
             "created_at": created,
         }

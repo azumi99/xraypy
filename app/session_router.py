@@ -9,16 +9,23 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .security import require_operator
 from .live import live_resources, site_control_lock
+from .settings_router import selected_machine
 
 router = APIRouter(tags=["session"])
 
 
 @router.post("/session/start")
-async def start_session(request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
+async def start_session(request: Request, machine_id: str | None = None, _: None = Depends(require_operator)) -> dict[str, Any]:
     async with site_control_lock(request.app):
         pipeline = live_resources(request.app).pipeline
         try:
-            batch_id = await pipeline.start_session()
+            profile = await selected_machine(request) if hasattr(request.app.state, "host_machine_defaults") else None
+            if machine_id is not None and (profile is None or machine_id != profile["machine_id"]):
+                raise HTTPException(409, "Mesin default berubah. Muat ulang halaman X-ray.")
+            if profile is not None:
+                batch_id = await pipeline.start_session(machine=profile)
+            else:
+                batch_id = await pipeline.start_session()
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"batch_id": batch_id}
@@ -41,6 +48,8 @@ async def session_state(request: Request, _: None = Depends(require_operator)) -
         pending = 0
     return {
         "running": p.session.running,
+        "machine_id": getattr(p.session, "machine_id", None),
+        "machine_name": getattr(p.session, "machine_name", None),
         "batch_id": p.session.batch_id,
         "parcel_count": p.session.parcel_count,
         "mode": request.app.state.settings.pipeline_mode,

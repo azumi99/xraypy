@@ -9,6 +9,8 @@ import jwt
 from .menu_access import DATA_MENUS, allowed_menus
 from fastapi import HTTPException, Request, WebSocket, status
 
+from fastapi.responses import JSONResponse
+
 COOKIE = "cv_session"
 SESSION_SECONDS = 90 * 24 * 60 * 60  # kedaluwarsa maksimal: 3 bulan
 REFRESH_AFTER = SESSION_SECONDS // 2  # digulirkan bila tersisa < 45 hari
@@ -112,3 +114,14 @@ async def require_operator_ws(websocket: WebSocket) -> dict | None:
         return user
     await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="authentication required")
     return None
+
+
+def login_response(request, user, payload=None):
+    token, _ = issue_session(request.app.state.settings, user)
+    response = JSONResponse(
+        payload if payload is not None else {"authenticated": True, "user": public_user(user)},
+        headers={"Cache-Control": "no-store"},
+    )
+    response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+                        samesite="strict", secure=request.url.scheme == "https", path="/")
+    return response
