@@ -1,3 +1,4 @@
+import QRCode from "qrcode";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import api from "../api";
 import {
@@ -6,6 +7,7 @@ import {
 } from "../whatsappRecipients";
 import Badge from "./Badge";
 import PaginatedTable from "./PaginatedTable";
+import SuccessToast from "./SuccessToast";
 import TableActionButton from "./TableActionButton";
 import TableFilterForm from "./TableFilterForm";
 import TableWorkspace from "./TableWorkspace";
@@ -52,22 +54,33 @@ function Stat({ label, value }) {
 }
 
 function ConnectionPanel({ status, onChanged }) {
-  const [phone, setPhone] = useState("");
   const [testPhone, setTestPhone] = useState("");
-  const [code, setCode] = useState("");
+  const [qrImage, setQrImage] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(null);
+  const closeNotice = useCallback(() => setNotice(null), []);
   const state = status?.state ?? "disabled";
   const [label, tone] = CONNECTION[state] ?? [state, "neutral"];
-  const canPair = status?.enabled && !["connected", "connecting", "stopped"].includes(state);
+  const canPair = status?.enabled && state !== "connected";
+  const qr = canPair ? status?.qr : null;
 
-  useEffect(() => { if (state === "connected") setCode(""); }, [state]);
+  useEffect(() => {
+    let canceled = false;
+    if (qr) {
+      QRCode.toDataURL(qr, { width: 248, margin: 4 }).then((image) => {
+        if (!canceled) setQrImage({ qr, image });
+      }).catch(() => {
+        if (!canceled) setError("QR gagal ditampilkan. Coba buat QR baru.");
+      });
+    }
+    return () => { canceled = true; };
+  }, [qr]);
 
   const run = async (name, action) => {
     setBusy(name);
     setError("");
-    setNotice("");
+    setNotice(null);
     try { await action(); onChanged(); }
     catch (err) { setError(err.message); }
     finally { setBusy(""); }
@@ -92,32 +105,23 @@ function ConnectionPanel({ status, onChanged }) {
       Daftar penerima tetap bisa disiapkan sekarang.
     </p>}
     {status?.error && <p className="text-bad mt-4 text-sm" role="alert">{status.error}</p>}
-    {canPair && <form className="mt-4 grid gap-3" onSubmit={(event) => {
-      event.preventDefault();
-      void run("pair", async () => setCode((await send("/pair", "POST", { phone })).code));
-    }}>
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="block min-w-64 text-xs font-bold">Nomor WhatsApp pengirim
-          <input className="field mt-1 block h-9" inputMode="tel" placeholder="0812xxxxxxxx" value={phone} required
-            onChange={(event) => setPhone(event.target.value)} /></label>
-        <TableActionButton primary type="submit" disabled={busy === "pair"}>{busy === "pair" ? "Meminta kode…" : "Minta kode tautan"}</TableActionButton>
+    {canPair && <div className="mt-4 grid gap-3 rounded-lg border border-[var(--border)] p-4 sm:grid-cols-[auto_1fr]">
+      {qrImage?.qr === qr && qr && <img src={qrImage.image} width="248" height="248"
+        alt="QR penautan perangkat WhatsApp" className="max-w-full rounded bg-white" />}
+      <div className="self-center">
+        <p className="text-sm font-bold">Tautkan dengan QR</p>
+        <p className="muted my-2 text-sm">Di HP pengirim, buka WhatsApp → Perangkat tertaut → Tautkan perangkat, lalu pindai QR ini.</p>
+        <TableActionButton primary disabled={Boolean(busy)} onClick={() => void run("qr", () => send("/qr", "POST"))}>
+          {busy === "qr" ? "Memuat QR…" : "Buat QR baru"}
+        </TableActionButton>
       </div>
-      {code && <div className="rounded-lg border border-[var(--border)] p-4">
-        <p className="muted text-xs font-bold">Kode tautan</p>
-        <p className="mt-1 font-mono text-3xl font-bold tracking-[0.3em]" aria-live="polite">{code}</p>
-        <ol className="muted mt-3 list-decimal pl-5 text-sm">
-          <li>Buka WhatsApp di HP nomor pengirim.</li>
-          <li>Pilih <strong>Perangkat tertaut</strong> → <strong>Tautkan perangkat</strong>.</li>
-          <li>Pilih <strong>Tautkan dengan nomor telepon saja</strong>, lalu masukkan kode di atas.</li>
-        </ol>
-      </div>}
-    </form>}
+    </div>}
     {state === "connected" && <div className="mt-4 flex flex-wrap items-end gap-3">
       <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
         event.preventDefault();
         void run("test", async () => {
           await send("/test", "POST", { phone: testPhone });
-          setNotice("Pesan tes masuk antrean.");
+          setNotice({ title: "Pesan tes dijadwalkan", message: "Pesan tes masuk antrean." });
         });
       }}>
         <label className="block min-w-64 text-xs font-bold">Kirim pesan tes ke
@@ -131,7 +135,7 @@ function ConnectionPanel({ status, onChanged }) {
         }
       }}>{busy === "logout" ? "Mengeluarkan…" : "Keluarkan perangkat"}</TableActionButton>
     </div>}
-    {notice && <p className="text-ok mt-3 text-sm" role="status">{notice}</p>}
+    {notice && <SuccessToast title={notice.title} onClose={closeNotice}>{notice.message}</SuccessToast>}
     {error && <p className="text-bad mt-3 text-sm" role="alert">{error}</p>}
   </section>;
 }
@@ -199,8 +203,8 @@ function RecipientsPanel({ onChanged }) {
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [rowError, setRowError] = useState("");
+  const [notice, setNotice] = useState(null);
+  const closeNotice = useCallback(() => setNotice(null), []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -229,7 +233,10 @@ function RecipientsPanel({ onChanged }) {
         { name, phone, all_warehouses, warehouses, notify_stop, active });
       setRecipients((current) => [...current.filter((recipient) => recipient.id !== saved.id), saved]
         .sort((a, b) => a.name.localeCompare(b.name) || a.phone.localeCompare(b.phone)));
-      setNotice(id == null ? `Penerima ${formatPhone(saved.phone)} ditambahkan.` : `Penerima ${formatPhone(saved.phone)} diperbarui.`);
+      setNotice({
+        title: id == null ? "Penerima ditambahkan" : "Penerima diperbarui",
+        message: formatPhone(saved.phone),
+      });
       setDraft(null);
     } catch (err) { setFormError(err.message); }
     finally { setBusy(false); }
@@ -237,21 +244,21 @@ function RecipientsPanel({ onChanged }) {
 
   const remove = async (recipient) => {
     if (!window.confirm(`Hapus penerima ${recipient.name || formatPhone(recipient.phone)}? Log pengiriman lama tetap tersimpan.`)) return;
-    setRowError("");
+    setNotice(null);
     try {
       await send(`/recipients/${recipient.id}`, "DELETE");
       setRecipients((current) => current.filter((item) => item.id !== recipient.id));
-      setNotice(`Penerima ${formatPhone(recipient.phone)} dihapus.`);
-    } catch (err) { setRowError(err.message); }
+      setNotice({ title: "Penerima dihapus", message: formatPhone(recipient.phone) });
+    } catch (err) { setNotice({ title: "Aksi WhatsApp gagal", message: err.message, error: true }); }
   };
 
   const test = async (recipient) => {
-    setRowError("");
+    setNotice(null);
     try {
       await send("/test", "POST", { phone: recipient.phone });
-      setNotice(`Pesan tes ke ${formatPhone(recipient.phone)} masuk antrean.`);
+      setNotice({ title: "Pesan tes dijadwalkan", message: `Pesan ke ${formatPhone(recipient.phone)} masuk antrean.` });
       onChanged();
-    } catch (err) { setRowError(err.message); }
+    } catch (err) { setNotice({ title: "Aksi WhatsApp gagal", message: err.message, error: true }); }
   };
 
   return <>
@@ -261,7 +268,7 @@ function RecipientsPanel({ onChanged }) {
           <h3>Penerima Notifikasi</h3>
           <p className="muted mt-1 text-xs">{recipients.length} nomor · {activeCount} aktif · {recipients.length - activeCount} nonaktif</p>
         </div>
-        <TableActionButton primary onClick={() => { setDraft({ ...EMPTY_RECIPIENT }); setFormError(""); setNotice(""); }}>+ Tambah penerima</TableActionButton>
+        <TableActionButton primary onClick={() => { setDraft({ ...EMPTY_RECIPIENT }); setFormError(""); setNotice(null); }}>+ Tambah penerima</TableActionButton>
       </div>
       <TableFilterForm fields={FILTER_FIELDS} values={filters}
         onChange={(key, value) => setFilters((current) => ({ ...current, [key]: value }))}
@@ -269,9 +276,9 @@ function RecipientsPanel({ onChanged }) {
         onReset={() => { setFilters(EMPTY_RECIPIENT_FILTERS); setApplied(EMPTY_RECIPIENT_FILTERS); setPage(1); }} />
     </section>
     <section className="panel awb-table-panel w-full">
-      {notice && <p role="status" className="text-ok mb-2 text-sm">{notice}</p>}
-      {(loadError || rowError) && <p role="alert" className="text-bad my-2 text-sm">{loadError || rowError}{" "}
-        {loadError && <button type="button" className="manifest-retry" onClick={load}>Coba lagi</button>}</p>}
+      {notice && <SuccessToast title={notice.title} onClose={closeNotice} error={notice.error}>{notice.message}</SuccessToast>}
+      {loadError && <p role="alert" className="text-bad my-2 text-sm">{loadError}{" "}
+        <button type="button" className="manifest-retry" onClick={load}>Coba lagi</button></p>}
       <PaginatedTable label="Daftar penerima WhatsApp, dapat digeser horizontal" page={Math.min(page, totalPages)}
         totalPages={totalPages} onPageChange={setPage} summary={`${filtered.length} dari ${recipients.length} penerima`}>
         <thead><tr><th>#</th><th>Nama</th><th>Nomor</th><th>Warehouse</th><th>Notifikasi</th><th>Status</th><th>Aksi</th></tr></thead>
@@ -286,7 +293,7 @@ function RecipientsPanel({ onChanged }) {
             <td>{recipient.notify_stop ? "Aktif & berhenti" : "Aktif saja"}</td>
             <td><Badge tone={recipient.active ? "success" : "danger"}>{recipient.active ? "Aktif" : "Nonaktif"}</Badge></td>
             <td><div className="flex flex-wrap justify-center gap-2">
-              <button type="button" className="btn-ghost" onClick={() => { setDraft({ ...recipient }); setFormError(""); setNotice(""); }}>Edit</button>
+              <button type="button" className="btn-ghost" onClick={() => { setDraft({ ...recipient }); setFormError(""); setNotice(null); }}>Edit</button>
               <button type="button" className="btn-ghost" onClick={() => test(recipient)}>Tes</button>
               <button type="button" className="btn-ghost text-bad" onClick={() => remove(recipient)}>Hapus</button>
             </div></td>

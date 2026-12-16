@@ -269,6 +269,7 @@ class Sender(Protocol):
     async def stop(self) -> None: ...
     async def send(self, phone: str, body: str) -> None: ...
     async def pair(self, phone: str) -> str: ...
+    async def refresh_qr(self) -> str: ...
     async def logout(self) -> None: ...
 
 
@@ -282,6 +283,8 @@ class NeonizeSender:
         self.error: str | None = None
         self.qr: str | None = None
         self._client = None
+        self._pair_lock = asyncio.Lock()
+        self._connection_ready = asyncio.Event()
 
     @property
     def connected(self) -> bool:
@@ -301,13 +304,19 @@ class NeonizeSender:
 
         self.session_path.parent.mkdir(parents=True, exist_ok=True)
         client = NewAClient(str(self.session_path))
+        self._connection_ready.clear()
         self._client, self.state, self.error, self.qr = client, "connecting", None, None
 
         async def on_qr(_, data: bytes):
-            self.state, self.qr = "unpaired", data.decode(errors="replace")
+            if self._client is client:
+                self.state, self.qr = "unpaired", data.decode(errors="replace")
+                self._connection_ready.set()
 
         async def on_connected(connected_client, _):
+            if self._client is not client:
+                return
             self.state, self.error, self.qr = "connected", None, None
+            self._connection_ready.set()
             try:
                 me = await connected_client.get_me()
                 self.phone = me.JID.User or self.phone
@@ -316,21 +325,30 @@ class NeonizeSender:
             logger.info("WhatsApp connected as %s", self.phone)
 
         async def on_pair_status(_, event):
-            if event.Error:
+            if self._client is client and event.Error:
                 self.error = f"Penautan gagal: {event.Error}"
 
         async def on_disconnected(_, __):
-            if self.state == "connected":
-                self.state = "connecting"
+            if self._client is client:
+                self._connection_ready.clear()
+                self.qr = None
+                if self.state == "connected":
+                    self.state = "connecting"
 
         async def on_logged_out(_, __):
+            if self._client is not client:
+                return
             self.state, self.phone, self.error = "logged_out", None, "Perangkat dikeluarkan dari WhatsApp. Tautkan ulang."
 
         async def on_replaced(_, __):
+            if self._client is not client:
+                return
             self.state, self.error = "replaced", "Sesi WhatsApp dipakai di tempat lain."
 
         async def on_failure(_, event):
-            self.state, self.error = "error", f"Koneksi WhatsApp gagal: {event.Message or event.Reason}"
+            if self._client is client:
+                self.state, self.error = "error", f"Koneksi WhatsApp gagal: {event.Message or event.Reason}"
+                self._connection_ready.set()
 
         client.qr(on_qr)
         client.event(ConnectedEv)(on_connected)
@@ -342,8 +360,10 @@ class NeonizeSender:
         task = await client.connect()
 
         def finished(done: asyncio.Task):
-            if not done.cancelled() and done.exception() is not None and self._client is client:
-                self.state, self.error = "error", f"Koneksi WhatsApp berhenti: {done.exception()}"
+            if not done.cancelled() and self._client is client:
+                if done.exception() is not None:
+                    self.state, self.error = "error", f"Koneksi WhatsApp berhenti: {done.exception()}"
+                self._connection_ready.set()
 
         task.add_done_callback(finished)
 
@@ -368,13 +388,38 @@ class NeonizeSender:
         await self._client.send_message(build_jid(phone), body)
 
     async def pair(self, phone: str) -> str:
-        if self._client is None:
-            raise RuntimeError("Layanan WhatsApp belum berjalan")
+        async with self._pair_lock:
+            if self.connected:
+                raise RuntimeError("WhatsApp sudah tertaut. Keluarkan dulu sebelum menautkan nomor lain.")
+            # A socket that can still issue a code may be close to expiring.
+            code = await self._pair_with_fresh_connection(phone)
+            self.phone, self.error = phone, None
+            return code
+
+    async def _pair_with_fresh_connection(self, phone: str) -> str:
+        await self._refresh_pairing()
+        return await self._client.PairPhone(phone, True)
+
+    async def refresh_qr(self) -> str:
+        async with self._pair_lock:
+            if self.connected:
+                raise RuntimeError("WhatsApp sudah tertaut.")
+            return await self._refresh_pairing()
+
+    async def _refresh_pairing(self) -> str:
+        await self.stop()
+        await self.start()
+        try:
+            await asyncio.wait_for(self._connection_ready.wait(), timeout=15)
+        except TimeoutError as exc:
+            self.state = "error"
+            self.error = "Koneksi WhatsApp belum siap. Coba minta kode lagi."
+            raise RuntimeError(self.error) from exc
         if self.connected:
-            raise RuntimeError("WhatsApp sudah tertaut. Keluarkan dulu sebelum menautkan nomor lain.")
-        code = await self._client.PairPhone(phone, True)
-        self.phone, self.error = phone, None
-        return code
+            raise RuntimeError("WhatsApp sudah tertaut.")
+        if not self.qr:
+            raise RuntimeError(self.error or "Koneksi WhatsApp terputus. Coba minta kode lagi.")
+        return self.qr
 
     async def logout(self) -> None:
         if self._client is not None and self.connected:
@@ -549,6 +594,16 @@ async def status(request: Request):
     if repo is not None:
         result.update(await repo.summary())
     return result
+
+
+@router.post("/qr")
+async def refresh_qr(request: Request):
+    service = _service(request)
+    try:
+        await service.sender.refresh_qr()
+    except Exception as error:  # noqa: BLE001 — shown to the admin
+        raise HTTPException(409, str(error) or "QR gagal dimuat.") from error
+    return {"ready": True}
 
 
 @router.post("/pair")

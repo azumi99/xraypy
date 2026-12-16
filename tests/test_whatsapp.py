@@ -247,3 +247,26 @@ def test_whatsapp_api_manages_recipients_for_the_admin(client):
     assert client.post("/api/users/whatsapp/test", json={"phone": "081234567890"}).status_code == 202
     assert repo.tests == ["6281234567890"]
     assert client.get("/api/users/whatsapp/status").json()["pending"] == 0
+
+
+@pytest.mark.asyncio
+async def test_pair_uses_fresh_socket_even_when_existing_socket_has_qr(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    sender = whatsapp.NeonizeSender(tmp_path / "session.db")
+    expired = AsyncMock()
+    current = AsyncMock(return_value="test-code")
+    sender._client = SimpleNamespace(PairPhone=expired)
+    sender.qr = "expired"
+
+    async def restart():
+        sender._client = SimpleNamespace(PairPhone=current)
+        sender.qr = "fresh"
+        sender._connection_ready.set()
+
+    monkeypatch.setattr(sender, "stop", AsyncMock())
+    monkeypatch.setattr(sender, "start", restart)
+    assert await sender.pair("6281234567890") == "test-code"
+    expired.assert_not_awaited()
+    sender.stop.assert_awaited_once()
+    current.assert_awaited_once()
