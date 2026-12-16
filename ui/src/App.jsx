@@ -21,6 +21,7 @@ import LabelsTab from "./components/LabelsTab";
 import PrintLabelGuide from "./components/PrintLabelGuide";
 import { awbRescanDetailId, excelImportDetailId, excelImportPaths, warehousePath } from "./routes";
 import { rescanFromAwb, RESCAN_REQUESTS_CHANGED } from "./awbRescans";
+import { isRescanEvent } from "./awbEvents";
 import SettingsTab from "./components/SettingsTab";
 import MfaSettings from "./components/MfaSettings";
 import AccountSettings from "./components/AccountSettings";
@@ -304,6 +305,12 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const canViewRescan = !printOnly && !admin && canOpenMenu("/awb", menus);
   const rescanDetailId = canViewRescan ? awbRescanDetailId(path) : null;
   const awbView = path === "/awb/rescan" ? "rescan" : "queue";
+  const streamAccess = menus.some((menu) => ["/live", "/dashboard", "/awb", "/matrix"].includes(menu.path));
+  const { frames, connected, waitingEventsAvailable, onEvent } = useStream(streamAccess);
+  // Database changes reach the browser over the WebSocket; poll only while that path is down.
+  const realtime = connected && waitingEventsAvailable;
+  const realtimeRef = useRef(realtime);
+  realtimeRef.current = realtime;
   const [rescanItems, setRescanItems] = useState([]);
   const [rescanLoadError, setRescanLoadError] = useState(false);
   const [rescanCount, setRescanCount] = useState(0);
@@ -371,14 +378,22 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
         .catch(() => { if (!controller.signal.aborted) setRescanLoadError(true); });
     };
     refresh();
-    const interval = setInterval(refresh, 15000);
+    let pending;
+    const unsubscribe = onEvent((event) => {
+      if (!isRescanEvent(event)) return;
+      clearTimeout(pending);
+      pending = setTimeout(refresh, 500);
+    });
+    const interval = setInterval(() => { if (!realtimeRef.current) refresh(); }, 15000);
     window.addEventListener(RESCAN_REQUESTS_CHANGED, refresh);
     return () => {
       controller.abort();
+      clearTimeout(pending);
       clearInterval(interval);
+      unsubscribe();
       window.removeEventListener(RESCAN_REQUESTS_CHANGED, refresh);
     };
-  }, [canViewRescan, showRescanNotice]);
+  }, [canViewRescan, showRescanNotice, onEvent]);
   useEffect(() => {
     const id = rescanDetailId ?? awbDetailId;
     if (!canViewRescan || !id) return;
@@ -414,8 +429,6 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   });
   const liveAccess = menus.some((menu) => menu.path === "/live");
   const monitor = user.live_monitor === true;
-  const streamAccess = menus.some((menu) => ["/live", "/dashboard", "/awb", "/matrix"].includes(menu.path));
-  const { frames, connected, waitingEventsAvailable, onEvent } = useStream(streamAccess);
 
   const refreshSession = useCallback(async () => {
     if (streamAccess) setSession(await api("/session/state").catch(() => null));
@@ -542,7 +555,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
         )}
         <main className="p-4 sm:px-7 pb-7 w-full min-w-0">
           {activePath === "/no-access" && <p className="panel" role="status">Belum ada menu yang diberikan ke akun ini.</p>}
-          {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} onOpenQueue={canViewRescan ? navigate : undefined} /></Suspense>}
+          {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} realtime={realtime} onOpenQueue={canViewRescan ? navigate : undefined} /></Suspense>}
           {monitor && liveAccess && activePath === "/live" && <LiveMonitor key={user.access} warehouse={user.access} onEvent={onEvent}
             connected={connected} waitingEventsAvailable={waitingEventsAvailable} />}
           {!monitor && liveAccess && <div hidden={activePath !== "/live"}>

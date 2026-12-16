@@ -133,3 +133,26 @@ def test_publisher_uses_its_machine_endpoint():
     pipeline = SimpleNamespace(latest_annotated=lambda: None, latest_annotated_side=lambda: None)
     assert LivePublisher(None, "cas", pipeline, machine_id="M2").machine_id == "M2"
     assert LivePublisher(None, "cas", pipeline).machine_id == "DEFAULT"
+
+
+async def test_machine_status_watcher_publishes_transitions():
+    from app.events import EventBus
+    from app.live import LiveResources
+    from app.live_monitor import Preview, watch_machine_status
+
+    bus = EventBus()
+    queue = bus.subscribe()
+    preview = Preview()
+    state = SimpleNamespace(live_previews={("cas", "M2", "top"): preview},
+                            warehouse_runtimes={"cas": LiveResources(None, bus, None)})
+    app = SimpleNamespace(state=state)
+    task = asyncio.create_task(watch_machine_status(app, interval=0.01))
+    try:
+        preview.update(JPEG)
+        assert await asyncio.wait_for(queue.get(), 1) == {"type": "machine.status", "machine_id": "M2", "status": "live"}
+        preview.received_at -= 60  # frames stopped arriving
+        assert await asyncio.wait_for(queue.get(), 1) == {"type": "machine.status", "machine_id": "M2", "status": "offline"}
+        await asyncio.sleep(0.05)
+        assert queue.empty()  # no repeats while nothing changes
+    finally:
+        task.cancel()

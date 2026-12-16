@@ -140,3 +140,26 @@ def test_pg_mapping_hawb():
     dumped = _dump(_map_awb(row))
     assert dumped["hawb_number"] == "H"
     assert dumped["part"] == 2 and dumped["total"] == 5
+
+
+async def test_manifest_quantities_batch_pairs_and_keep_newest(monkeypatch):
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [
+        {"mawb": "M1 ", "hawb": "H1", "quantity": "3"},
+        {"mawb": "M1", "hawb": "H1", "quantity": "9"},  # older manifest row
+        {"mawb": "m1", "hawb": "h1", "quantity": "4"},  # case variant from a case-insensitive match
+    ]
+    connection = MagicMock()
+    connection.cursor.return_value.__enter__.return_value = cursor
+    monkeypatch.setattr(manifest, "_connect", lambda _: connection)
+    assert await manifest.fetch_manifest_quantities("bgd", [("M1", "H1"), ("M1", "H1"), ("M2", "H' OR 1=1")]) == {
+        ("M1", "H1"): "3",
+    }
+    sql, params = cursor.execute.call_args.args
+    assert "imp_hostawb WHERE (MasterAWB, HostAWB) IN ((%s,%s),(%s,%s)) ORDER BY noid DESC" in " ".join(sql.split())
+    assert params == ("M1", "H1", "M2", "H' OR 1=1")
+    connection.close.assert_called_once()
+
+    monkeypatch.setattr(manifest, "_connect", MagicMock(side_effect=OSError("down")))
+    assert await manifest.fetch_manifest_quantities("cas", [("M1", "H1")]) is None
+    assert await manifest.fetch_manifest_quantities("cas", []) == {}

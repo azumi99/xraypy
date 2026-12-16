@@ -265,7 +265,8 @@ async def search_flights(warehouse, query, *, suggestions=False):
     return await asyncio.to_thread(_flight_search, warehouse, query, suggestions=suggestions)
 
 
-def _captured_flight_manifest(warehouse, pairs):
+def _awb_source(warehouse):
+    """(SELECT, AWB key columns, flight key columns, newest-first order) of a warehouse's manifest."""
     if warehouse == "cas":
         source = """
             SELECT d.NO_MASTER_BL_AWB AS mawb, d.NO_HOST_BL_AWB AS hawb,
@@ -276,24 +277,62 @@ def _captured_flight_manifest(warehouse, pairs):
         """
         awbs = "(d.NO_MASTER_BL_AWB, d.NO_HOST_BL_AWB)"
         flights = "(h.TGL_TIBA, COALESCE(TRIM(h.NO_VOYAGE), ''), COALESCE(TRIM(h.NO_BC_11), ''))"
-        order = "h.id DESC, d.id DESC"
-    else:
-        source = """
-            SELECT MasterAWB AS mawb, HostAWB AS hawb, Quantity AS quantity,
-                   DateOfFlight AS flight_date, FlightNo AS flight, bc11 FROM imp_hostawb
-        """
-        awbs = "(MasterAWB, HostAWB)"
-        flights = "(DateOfFlight, COALESCE(TRIM(FlightNo), ''), COALESCE(TRIM(bc11), ''))"
-        order = "noid DESC"
+        return source, awbs, flights, "h.id DESC, d.id DESC"
+    source = """
+        SELECT MasterAWB AS mawb, HostAWB AS hawb, Quantity AS quantity,
+               DateOfFlight AS flight_date, FlightNo AS flight, bc11 FROM imp_hostawb
+    """
+    awbs = "(MasterAWB, HostAWB)"
+    flights = "(DateOfFlight, COALESCE(TRIM(FlightNo), ''), COALESCE(TRIM(bc11), ''))"
+    return source, awbs, flights, "noid DESC"
+
+
+def _lookup_rows(cursor, warehouse, columns, keys):
+    source, _, _, order = _awb_source(warehouse)
+    width = len(keys[0])
+    placeholders = ",".join(["(" + ",".join(["%s"] * width) + ")"] * len(keys))
+    cursor.execute(
+        f"{source} WHERE {columns} IN ({placeholders}) ORDER BY {order}",
+        tuple(value for key in keys for value in key),
+    )
+    return cursor.fetchall()
+
+
+def _manifest_quantities(warehouse, pairs):
+    """Newest manifest package count per (MAWB, HAWB); pairs missing from the manifest are left out."""
+    _, awbs, _, _ = _awb_source(warehouse)
+    selected = set(pairs)
+    quantities = {}
+    conn = _connect(warehouse)
+    try:
+        with conn.cursor() as cursor:
+            for start in range(0, len(pairs), 250):
+                for row in _lookup_rows(cursor, warehouse, awbs, pairs[start:start + 250]):
+                    pair = manifest_pair(row)
+                    if pair in selected:
+                        quantities.setdefault(pair, row["quantity"])
+    finally:
+        conn.close()
+    return quantities
+
+
+async def fetch_manifest_quantities(warehouse, pairs):
+    """Package counts for stripped (MAWB, HAWB) pairs in one batched query; None when the manifest is unreachable."""
+    pairs = sorted(set(pairs))
+    if not pairs:
+        return {}
+    try:
+        return await asyncio.to_thread(_manifest_quantities, warehouse, pairs)
+    except Exception as exc:  # noqa: BLE001 — the dashboard shows the MAWBs as unavailable instead
+        logger.warning("manifest quantities unavailable: %s", type(exc).__name__)
+        return None
+
+
+def _captured_flight_manifest(warehouse, pairs):
+    _, awbs, flights, _ = _awb_source(warehouse)
 
     def lookup(cursor, columns, keys):
-        width = len(keys[0])
-        placeholders = ",".join(["(" + ",".join(["%s"] * width) + ")"] * len(keys))
-        cursor.execute(
-            f"{source} WHERE {columns} IN ({placeholders}) ORDER BY {order}",
-            tuple(value for key in keys for value in key),
-        )
-        return cursor.fetchall()
+        return _lookup_rows(cursor, warehouse, columns, keys)
 
     selected_pairs = set(pairs)
     assigned = {}

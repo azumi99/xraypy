@@ -62,14 +62,15 @@ class PgVectorStore(IdentityStore):
             self._pool = None
 
     async def listen_for_awb_waiting_changes(
-        self, publish: Callable[[str], None], set_available: Callable[[bool], None],
+        self, publish: Callable[..., None], set_available: Callable[[bool], None],
     ) -> None:
+        """Forward AWB queue changes as ``awb.waiting_changed`` and CEISA result changes as ``awb.ceisa_changed``."""
         assert self._pool is not None
-        channel = "cv_awb_waiting_changed"
+        channels = {"cv_awb_waiting_changed": "awb.waiting_changed", "cv_awb_ceisa_changed": "awb.ceisa_changed"}
 
-        def on_change(_connection, _pid, _channel, warehouse):
+        def on_change(_connection, _pid, channel, warehouse):
             if warehouse in ("bgd", "cas"):
-                publish(warehouse)
+                publish(warehouse, channels[channel])
 
         while True:
             try:
@@ -79,12 +80,14 @@ class PgVectorStore(IdentityStore):
                     def on_disconnect(_connection, event=disconnected):
                         event.set()
 
-                    await conn.add_listener(channel, on_change)
+                    for channel in channels:
+                        await conn.add_listener(channel, on_change)
                     conn.add_termination_listener(on_disconnect)
                     set_available(True)
                     # Reconcile changes committed while the listener was disconnected.
                     for warehouse in ("bgd", "cas"):
-                        publish(warehouse)
+                        for event_type in channels.values():
+                            publish(warehouse, event_type)
                     try:
                         while not disconnected.is_set():
                             try:
@@ -95,7 +98,8 @@ class PgVectorStore(IdentityStore):
                         set_available(False)
                         if not conn.is_closed():
                             conn.remove_termination_listener(on_disconnect)
-                            await conn.remove_listener(channel, on_change)
+                            for channel in channels:
+                                await conn.remove_listener(channel, on_change)
             except (OSError, TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError, RuntimeError):
                 logger.warning("AWB notification listener disconnected; retrying")
             await asyncio.sleep(2)

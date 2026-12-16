@@ -70,6 +70,30 @@ def machine_live_state(state, warehouse: str, machine_id: str) -> tuple[bool, fl
     return live, last
 
 
+def live_machine_ids(state) -> set[tuple[str, str]]:
+    """(warehouse, machine_id) of every machine streaming right now."""
+    machines = {(warehouse, machine_id) for warehouse, machine_id, _ in list(getattr(state, "live_previews", {}))}
+    return {key for key in machines if machine_live_state(state, *key)[0]}
+
+
+async def watch_machine_status(app, interval: float = 2.0) -> None:
+    """Publish ``machine.status`` on the warehouse bus whenever a machine goes live or offline."""
+    from .live import live_resources
+
+    previous: set[tuple[str, str]] = set()
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            current = live_machine_ids(app.state)
+            for warehouse, machine_id in sorted(current ^ previous):
+                status = "live" if (warehouse, machine_id) in current else "offline"
+                await live_resources(app, warehouse).bus.publish(
+                    "machine.status", {"machine_id": machine_id, "status": status})
+            previous = current
+        except Exception:  # noqa: BLE001 — keep watching after a transient error
+            logger.exception("machine status watcher failed")
+
+
 def _publisher_authorized(connection, warehouse):
     token = connection.app.state.settings.live_mirror.token_for(warehouse)
     supplied = connection.headers.get("authorization", "")

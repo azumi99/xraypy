@@ -150,10 +150,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         sync_task = asyncio.create_task(supervise_photo_sync()) if photo_sync.enabled else None
 
-        def publish_waiting_change(warehouse: str) -> None:
-            runtime = getattr(app.state, "warehouse_runtimes", {}).get(warehouse)
-            if runtime is not None:
-                runtime.bus.publish_nowait("awb.waiting_changed", {})
+        pending_db_events: set[tuple[str, str]] = set()
+
+        def publish_waiting_change(warehouse: str, event_type: str = "awb.waiting_changed") -> None:
+            def flush() -> None:
+                pending_db_events.discard(key)
+                runtime = getattr(app.state, "warehouse_runtimes", {}).get(warehouse)
+                if runtime is not None:
+                    runtime.bus.publish_nowait(event_type, {})
+
+            key = (warehouse, event_type)
+            if event_type == "awb.waiting_changed":
+                flush()  # the live AWB queue reacts immediately
+            elif key not in pending_db_events:
+                # Coalesce bursts (a CEISA batch updating rows one by one) into one event per second.
+                pending_db_events.add(key)
+                asyncio.get_running_loop().call_later(1.0, flush)
 
         app.state.awb_waiting_notifications = False
 
@@ -179,8 +191,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.whatsapp = WhatsAppService(app.state, settings.whatsapp, app.state.whatsapp_repo,
                                                  NeonizeSender(settings.whatsapp.session_path))
             whatsapp_task = asyncio.create_task(app.state.whatsapp.run())
+        from .live_monitor import watch_machine_status
+
+        machine_task = (asyncio.create_task(watch_machine_status(app))
+                        if settings.live_mirror.mode == "monitor" else None)
         yield
-        background_tasks = [task for task in (sync_task, awb_task, fcm_task, whatsapp_task) if task is not None]
+        background_tasks = [task for task in (sync_task, awb_task, fcm_task, whatsapp_task, machine_task)
+                            if task is not None]
         for task in background_tasks:
             task.cancel()
         await asyncio.gather(*background_tasks, return_exceptions=True)
@@ -429,6 +446,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     from .daily_report import router as daily_report_router
+    from .dashboard import router as dashboard_router
     from .users import router as users_router
     from .live_monitor import router as live_monitor_router
     app.include_router(whatsapp_router, prefix="/api")
@@ -436,6 +454,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mfa_router, prefix="/api")
     app.include_router(live_monitor_router, prefix="/api")
     app.include_router(daily_report_router, prefix="/api")
+    app.include_router(dashboard_router, prefix="/api")
     app.include_router(awb_router, prefix="/api")
     app.include_router(notifications_router, prefix="/api")
     app.add_api_route("/firebase-messaging-sw.js", worker_script, methods=["GET"], include_in_schema=False)

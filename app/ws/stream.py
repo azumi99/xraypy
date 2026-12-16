@@ -132,7 +132,7 @@ async def stream(ws: WebSocket) -> None:
                     await ws.send_json(msg)
                     previous_frame, previous_side = frame, side
                 last_frame = now
-            if event is not None and ("/live" in menus or event["type"].startswith(("awb.", "parcel.", "session."))):
+            if event is not None and ("/live" in menus or event["type"].startswith(("awb.", "parcel.", "session.", "machine."))):
                 await ws.send_json(event)
     except Exception as exc:  # noqa: BLE001 — client disconnects land here
         logger.debug("stream closed: %s", exc)

@@ -86,6 +86,8 @@ def api_allowed(path, method, menus):
         if path == "/api/session/batches":
             return "/dashboard" in allowed
         return "/live" in allowed
+    if path == "/api/dashboard/summary":
+        return method in ("GET", "HEAD") and "/dashboard" in allowed
     if path == "/api/sources" or path.startswith("/api/dedup/"):
         return "/live" in allowed
     if path in ("/api/sync/photo", "/api/sync/status", "/crops") or path.startswith("/crops/"):
@@ -112,7 +114,7 @@ def granted_read_allowed(path, method, user):
         path.startswith("/crops/")
         or path in {
             "/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent", "/api/awb/machines",
-            "/api/session/state", "/api/session/batches", "/api/sync/status", "/api/sync/photo",
+            "/api/session/state", "/api/session/batches", "/api/dashboard/summary", "/api/sync/status", "/api/sync/photo",
             "/api/clearance-types", "/api/daily-report", "/api/daily-report/export",
         }
         or bool(re.fullmatch(r"/api/awb/[0-9]+(?:/manifest)?", path))
