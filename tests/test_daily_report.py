@@ -110,3 +110,24 @@ async def test_daily_report_filters_by_flight_date_range_and_labels_the_export(m
         return workbook["Rekapitulasi Harian"]["A3"].value
     assert caption((date(2026, 12, 12), date(2026, 12, 14))).endswith("· Tanggal penerbangan 12-12-2026 sampai 14-12-2026")
     assert caption((date(2026, 12, 14), date(2026, 12, 14))).endswith("· Tanggal penerbangan 14-12-2026")
+
+
+def test_daily_report_capture_dates_are_optional_when_a_flight_date_is_set():
+    import pytest
+    from fastapi import HTTPException
+
+    from app import daily_report
+
+    day, other = date(2026, 12, 14), date(2026, 12, 16)
+    assert daily_report.capture_period(None, None, None) is None
+    assert daily_report.capture_period(None, day, None) == (day, day)
+    assert daily_report.capture_period(None, None, other) == (other, other)
+    assert daily_report.report_window((day, other), (other, other)) == (day, other)
+    assert daily_report.report_window(None, (day, other)) == (date(2026, 12, 11), date(2027, 1, 15))
+    with pytest.raises(HTTPException):
+        daily_report.report_window(None, None)
+    with pytest.raises(HTTPException):
+        daily_report.capture_period(None, other, day)
+
+    workbook = load_workbook(BytesIO(make_excel([], flights=(day, other))))
+    assert workbook["Rekapitulasi Harian"]["A3"].value == "Tanggal penerbangan 14-12-2026 sampai 16-12-2026"

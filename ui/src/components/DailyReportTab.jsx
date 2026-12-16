@@ -24,13 +24,6 @@ const COLUMNS = [
   ["ceisa_response", "Respons CEISA Terakhir"], ["ceisa_response_at", "Waktu Respons CEISA"],
 ];
 
-function todayInWib() {
-  const values = new Intl.DateTimeFormat("en", {
-    timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts().reduce((parts, { type, value }) => ({ ...parts, [type]: value }), {});
-  return `${values.year}-${values.month}-${values.day}`;
-}
-
 function display(key, value) {
   if (value == null || value === "") return "—";
   if (key === "date") return formatTableDate(value);
@@ -42,14 +35,21 @@ function display(key, value) {
   return value;
 }
 
-export function reportQuery({ from, to, flight_from: flightFrom, flight_to: flightTo }) {
-  return new URLSearchParams({
-    capture_from: from, capture_to: to,
-    ...(flightFrom ? { flight_from: flightFrom } : {}), ...(flightTo ? { flight_to: flightTo } : {}),
-  });
+const PARAMS = { from: "capture_from", to: "capture_to", flight_from: "flight_from", flight_to: "flight_to" };
+const EMPTY_FILTERS = { from: "", to: "", flight_from: "", flight_to: "" };
+
+export function reportQuery(filters) {
+  return new URLSearchParams(Object.entries(PARAMS).filter(([key]) => filters[key]).map(([key, param]) => [param, filters[key]]));
 }
 
-const EMPTY_FLIGHTS = { flight_from: "", flight_to: "" };
+export function hasReportDate(filters) {
+  return Object.keys(PARAMS).some((key) => Boolean(filters[key]));
+}
+
+function periodName(first, last, prefix = "") {
+  const dates = [...new Set([first, last].filter(Boolean))];
+  return dates.length ? `${prefix}${dates.join("_sampai_")}` : "";
+}
 
 async function getReport(filters, { signal, exportExcel = false } = {}) {
   const route = exportExcel ? "/api/daily-report/export" : "/api/daily-report";
@@ -65,16 +65,13 @@ async function getReport(filters, { signal, exportExcel = false } = {}) {
 }
 
 export default function DailyReportTab() {
-  const [dates, setDates] = useState(() => {
-    const today = todayInWib();
-    return { from: today, to: today, ...EMPTY_FLIGHTS };
-  });
-  const [request, setRequest] = useState(dates);
+  const [dates, setDates] = useState(EMPTY_FILTERS);
+  const [request, setRequest] = useState(null);
   const invalidRange = Boolean(dates.from && dates.to && dates.from > dates.to);
   const invalidFlightRange = Boolean(dates.flight_from && dates.flight_to && dates.flight_from > dates.flight_to);
   const [rows, setRows] = useState([]);
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [warning, setWarning] = useState("");
@@ -85,8 +82,12 @@ export default function DailyReportTab() {
     setRows([]);
     setError("");
     setWarning("");
-    setLoading(true);
     setPage(1);
+    if (!request) {
+      setLoading(false);
+      return undefined;
+    }
+    setLoading(true);
     getReport(request, { signal: controller.signal })
       .then((data) => {
         if (!controller.signal.aborted) {
@@ -107,10 +108,9 @@ export default function DailyReportTab() {
       const url = URL.createObjectURL(file);
       const link = document.createElement("a");
       link.href = url;
-      const period = request.from === request.to ? request.from : `${request.from}_sampai_${request.to}`;
-      const flights = [request.flight_from, request.flight_to].filter(Boolean);
-      const flightPeriod = flights.length ? `_penerbangan_${[...new Set(flights)].join("_sampai_")}` : "";
-      link.download = `rekap-harian-xray-${period}${flightPeriod}.xlsx`;
+      const period = [periodName(request.from, request.to), periodName(request.flight_from, request.flight_to, "penerbangan_")]
+        .filter(Boolean).join("_");
+      link.download = `rekap-harian-xray-${period}.xlsx`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
@@ -124,18 +124,16 @@ export default function DailyReportTab() {
     <TableFilterSection title="Filter Rekap Harian">
       <TableFilterForm fields={FILTER_FIELDS} values={dates}
         onChange={(field, value) => setDates((current) => ({ ...current, [field]: value }))}
-        applyDisabled={!dates.from || !dates.to || invalidRange || invalidFlightRange} invalidNativeFields={invalidRange || invalidFlightRange}
+        applyDisabled={!hasReportDate(dates) || invalidRange || invalidFlightRange} invalidNativeFields={invalidRange || invalidFlightRange}
         onApply={() => { setRequest({ ...dates }); setExportError(""); }}
         onReset={() => {
-          const today = todayInWib();
-          const range = { from: today, to: today, ...EMPTY_FLIGHTS };
-          setDates(range);
-          setRequest(range);
+          setDates(EMPTY_FILTERS);
+          setRequest(null);
           setExportError("");
         }}
         actions={<TableActionButton
-          disabled={loading || exporting || Boolean(error) || dates.from !== request.from || dates.to !== request.to
-            || dates.flight_from !== request.flight_from || dates.flight_to !== request.flight_to} onClick={exportExcel}>
+          disabled={!request || loading || exporting || Boolean(error)
+            || Object.keys(PARAMS).some((key) => dates[key] !== request[key])} onClick={exportExcel}>
           {exporting ? "Menyiapkan Excel…" : "Export Excel"}
         </TableActionButton>} />
       {invalidRange && <p className="text-bad mt-3 text-sm" role="alert">Tanggal sampai harus sama atau setelah tanggal dari.</p>}
@@ -158,8 +156,9 @@ export default function DailyReportTab() {
             </tr>
           ))}
           {!rows.length && <tr><td colSpan={COLUMNS.length + 1} className="muted text-center !py-10">
-            {loading ? "Memuat rekap…" : error ? "Rekap belum tersedia." : request.flight_from || request.flight_to
-              ? "Tidak ada penerbangan pada rentang tanggal ini yang di-capture dalam rentang tanggal capture X-ray."
+            {!request ? "Isi tanggal capture X-ray atau tanggal penerbangan, lalu klik Terapkan."
+              : loading ? "Memuat rekap…" : error ? "Rekap belum tersedia." : request.flight_from || request.flight_to
+              ? "Tidak ada penerbangan pada rentang tanggal ini yang sudah di-capture X-ray."
               : "Tidak ada capture X-ray pada rentang tanggal ini."}
           </td></tr>}
         </tbody>

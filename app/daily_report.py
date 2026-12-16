@@ -150,12 +150,31 @@ def summarize_by_day(source, captures, assignments):
     return rows
 
 
+# Without capture dates, captures are searched around the flight dates instead of the whole history.
+FLIGHT_CAPTURE_DAYS_BEFORE = 3
+FLIGHT_CAPTURE_DAYS_AFTER = 30
+
+
 def capture_period(capture_date, capture_from, capture_to):
+    """Optional capture date range; one side alone filters a single day."""
     if capture_from is None and capture_to is None:
         capture_from = capture_to = capture_date
-    if capture_from is None or capture_to is None or capture_from > capture_to or capture_to == date.max:
+    if capture_from is None and capture_to is None:
+        return None
+    capture_from, capture_to = capture_from or capture_to, capture_to or capture_from
+    if capture_from > capture_to or capture_to == date.max:
         raise HTTPException(422, "Isi rentang tanggal capture yang valid. Tanggal sampai harus sama atau setelah tanggal dari.")
     return capture_from, capture_to
+
+
+def report_window(captures, flights):
+    """Capture window to query: the chosen capture dates, else a window around the flight dates."""
+    if captures is not None:
+        return captures
+    if flights is None:
+        raise HTTPException(422, "Isi tanggal capture X-ray atau tanggal penerbangan.")
+    return (flights[0] - timedelta(days=FLIGHT_CAPTURE_DAYS_BEFORE),
+            min(flights[1] + timedelta(days=FLIGHT_CAPTURE_DAYS_AFTER), date.max - timedelta(days=1)))
 
 
 def flight_period(flight_from, flight_to):
@@ -200,15 +219,18 @@ def make_excel(rows, capture_from=None, warning=None, *, capture_to=None, flight
         cell = sheet.cell(index, 1, title)
         cell.font = Font(bold=True, size=14 if index == 1 else 11)
         cell.alignment = Alignment(horizontal="center")
+    parts = []
     if capture_from is not None:
-        sheet.merge_cells(start_row=3, start_column=1, end_row=3, end_column=len(COLUMNS) + 1)
-        caption = f"Tanggal capture X-ray (WIB) {capture_from:%d-%m-%Y}"
+        parts.append(f"Tanggal capture X-ray (WIB) {capture_from:%d-%m-%Y}")
         if capture_to is not None and capture_to != capture_from:
-            caption += f" sampai {capture_to:%d-%m-%Y}"
-        if flights is not None:
-            caption += f" · Tanggal penerbangan {flights[0]:%d-%m-%Y}"
-            if flights[1] != flights[0]:
-                caption += f" sampai {flights[1]:%d-%m-%Y}"
+            parts[-1] += f" sampai {capture_to:%d-%m-%Y}"
+    if flights is not None:
+        parts.append(f"Tanggal penerbangan {flights[0]:%d-%m-%Y}")
+        if flights[1] != flights[0]:
+            parts[-1] += f" sampai {flights[1]:%d-%m-%Y}"
+    if parts:
+        sheet.merge_cells(start_row=3, start_column=1, end_row=3, end_column=len(COLUMNS) + 1)
+        caption = " · ".join(parts)
         sheet["A3"] = f"{caption} · {warning}" if warning else caption
         sheet["A3"].alignment = Alignment(horizontal="center")
     for column, width, title in [(1, 7, "NO"), *(
@@ -252,8 +274,9 @@ async def daily_report(
     capture_from: date | None = None, capture_to: date | None = None,
     flight_from: date | None = None, flight_to: date | None = None,
 ):
-    start, end = capture_period(capture_date, capture_from, capture_to)
-    return await _report(request, start, end, flight_period(flight_from, flight_to))
+    flights = flight_period(flight_from, flight_to)
+    start, end = report_window(capture_period(capture_date, capture_from, capture_to), flights)
+    return await _report(request, start, end, flights)
 
 
 @router.get("/export")
@@ -262,14 +285,18 @@ async def export_daily_report(
     capture_from: date | None = None, capture_to: date | None = None,
     flight_from: date | None = None, flight_to: date | None = None,
 ):
-    start, end = capture_period(capture_date, capture_from, capture_to)
     flights = flight_period(flight_from, flight_to)
+    captures = capture_period(capture_date, capture_from, capture_to)
+    start, end = report_window(captures, flights)
     report = await _report(request, start, end, flights)
-    payload = await asyncio.to_thread(make_excel, report["items"], start, report["warning"], capture_to=end,
-                                      flights=flights)
-    period = str(start) if start == end else f"{start}_sampai_{end}"
+    payload = await asyncio.to_thread(make_excel, report["items"], captures and captures[0], report["warning"],
+                                      capture_to=captures and captures[1], flights=flights)
+    parts = []
+    if captures is not None:
+        parts.append(str(start) if start == end else f"{start}_sampai_{end}")
     if flights is not None:
-        period += f"_penerbangan_{flights[0]}" + (f"_sampai_{flights[1]}" if flights[1] != flights[0] else "")
+        parts.append(f"penerbangan_{flights[0]}" + (f"_sampai_{flights[1]}" if flights[1] != flights[0] else ""))
+    period = "_".join(parts)
     return Response(
         payload, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="rekap-harian-xray-{period}.xlsx"', "Cache-Control": "no-store"},
