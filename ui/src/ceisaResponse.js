@@ -44,9 +44,24 @@ export function formatCeisaResponse(item) {
   const payload = parseCeisaResponse(response);
   const step = ceisaResponseSteps(item).at(-1);
   if (step) return formatCeisaStep(step);
-  const message = usesCeisaMessage(types, payload) ? ceisaResponseMessage(item) : "";
+  const message = usesCeisaMessage(types, payload) ? ceisaResponseMessage(item) : ceisaFailureMessage(payload);
   if (message) return message;
   return typeof response === "object" && response !== null ? JSON.stringify(response) : response;
+}
+
+function text(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+// Rejections such as {"status":false,"message":"..."} or a history entry without kode that carries a message.
+function ceisaFailureMessage(payload) {
+  if (!payload || typeof payload !== "object") return "";
+  if (!Array.isArray(payload) && payload.status === false && text(payload.message)) return text(payload.message);
+  const entries = Array.isArray(payload) ? payload : Array.isArray(payload.data) ? payload.data : [];
+  const failures = entries.filter((entry) => entry && typeof entry === "object" && entry.kode == null
+    && text(entry.message ?? entry.response?.message));
+  const last = failures.at(-1);
+  return last ? text(last.message ?? last.response?.message) : "";
 }
 
 export function ceisaResponseMessage(item) {

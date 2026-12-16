@@ -60,3 +60,13 @@ test("shows the highest CEISA step in the list and sorts piece history by code",
     assert.equal(formatCeisaResponse({ ...item, ceisa_response: { message: "Berhasil" } }), "Berhasil");
   }
 });
+
+test("shows the CEISA rejection message instead of raw JSON for other clearance types", () => {
+  const rejected = '{"status":false,"message":"Clearance type not found."}';
+  assert.equal(formatCeisaResponse({ clearance_types: ["CN10"], ceisa_response: rejected }), "Clearance type not found.");
+  assert.equal(formatCeisaResponse({ clearance_types: [], ceisa_response: JSON.parse(rejected) }), "Clearance type not found.");
+  const failedHistory = [{ label: "FAILED", waktu: "2026-12-14 16:50:00", message: "Data tidak valid" }];
+  assert.equal(formatCeisaResponse({ clearance_types: ["CN10"], ceisa_response: failedHistory }), "Data tidak valid");
+  const ok = '{"status":true,"message":"OK"}';
+  assert.equal(formatCeisaResponse({ clearance_types: ["CN10"], ceisa_response: ok }), ok);
+});
