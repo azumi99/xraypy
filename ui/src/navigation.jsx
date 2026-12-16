@@ -1,4 +1,4 @@
-import { BoxIcon, ClearanceIcon, DailyReportIcon, PrinterIcon, QueueIcon, SettingsIcon, TableIcon, VideoIcon } from "./icons";
+import { BellIcon, BoxIcon, ClearanceIcon, DailyReportIcon, PrinterIcon, QueueIcon, SettingsIcon, TableIcon, VideoIcon } from "./icons";
 import { awbRescanDetailId, excelImportDetailId, excelImportPaths } from "./routes";
 
 const TABS = [
@@ -12,6 +12,7 @@ const TABS = [
   { path: "/users", roles: ["admin"], label: "Manajemen User", icon: <SettingsIcon /> },
   { path: "/clearance-import-history", roles: ["admin"], label: "Riwayat Upload AJU", icon: <ClearanceIcon /> },
   { path: "/label-import-history", roles: ["admin"], label: "Riwayat Import Print Label", icon: <PrinterIcon /> },
+  { path: "/whatsapp", roles: ["admin"], label: "Notifikasi WhatsApp", icon: <BellIcon /> },
   { path: "/settings", roles: ["operator", "bc"], label: "Setting", icon: <SettingsIcon /> },
 ];
 

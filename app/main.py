@@ -55,6 +55,8 @@ from .security import (
 )
 from .sources import SourceManager
 from .warehouse import warehouse_context
+from .whatsapp import NeonizeSender, WhatsAppRepository, WhatsAppService, whatsapp_enabled
+from .whatsapp import router as whatsapp_router
 from .xray_machines import HostMachineDefaults
 
 logger = logging.getLogger(__name__)
@@ -170,8 +172,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.pipeline_mode,
         )
         fcm_task = asyncio.create_task(run_push_worker(settings, store)) if push_enabled(settings, store) else None
+        app.state.whatsapp_repo = WhatsAppRepository(store) if isinstance(store, PgVectorStore) else None
+        app.state.whatsapp = None
+        whatsapp_task = None
+        if whatsapp_enabled(settings, store):
+            app.state.whatsapp = WhatsAppService(app.state, settings.whatsapp, app.state.whatsapp_repo,
+                                                 NeonizeSender(settings.whatsapp.session_path))
+            whatsapp_task = asyncio.create_task(app.state.whatsapp.run())
         yield
-        background_tasks = [task for task in (sync_task, awb_task, fcm_task) if task is not None]
+        background_tasks = [task for task in (sync_task, awb_task, fcm_task, whatsapp_task) if task is not None]
         for task in background_tasks:
             task.cancel()
         await asyncio.gather(*background_tasks, return_exceptions=True)
@@ -422,6 +431,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .daily_report import router as daily_report_router
     from .users import router as users_router
     from .live_monitor import router as live_monitor_router
+    app.include_router(whatsapp_router, prefix="/api")
     app.include_router(users_router, prefix="/api")
     app.include_router(mfa_router, prefix="/api")
     app.include_router(live_monitor_router, prefix="/api")
@@ -522,7 +532,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     target = f"/{user['access']}{menus[0] if menus else '/no-access'}"
                     return RedirectResponse(target, headers={"Cache-Control": "no-store"})
                 return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
-        if user and page.split("/", 1)[0] in ("users", "clearance-import-history", "label-import-history"):
+        if user and page.split("/", 1)[0] in ("users", "clearance-import-history", "label-import-history", "whatsapp"):
             target = "/labels" if user.get("role") == "label_print" else "/dashboard"
             return RedirectResponse(f"/{user['access']}{target}", headers={"Cache-Control": "no-store"})
         if user and user.get("role") == "label_print" and full_path not in (

@@ -209,6 +209,22 @@ class LiveMirrorConfig(BaseModel):
         return token.get_secret_value() if token else ""
 
 
+class WhatsAppConfig(BaseModel):
+    """Live X-ray notifications over WhatsApp (neonize); runs only in Live Monitor mode on PostgreSQL."""
+
+    enabled: bool = False
+    session_path: Path = Path("data/whatsapp-session.sqlite3")
+    poll_seconds: float = Field(10, ge=2, le=300)
+    # Startup grace while publishers reconnect; their first frames are not a "live started".
+    warmup_seconds: float = Field(60, ge=0, le=900)
+    # A machine counts as stopped (and may announce a new start) after this long without frames.
+    offline_minutes: float = Field(5, ge=1, le=240)
+    send_interval_seconds: float = Field(4, ge=1, le=60)
+    # Undelivered notices older than this are dropped instead of arriving late.
+    max_age_minutes: float = Field(30, ge=1, le=1440)
+    public_url: str = ""
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="CV_",
@@ -219,6 +235,7 @@ class Settings(BaseSettings):
     )
 
     live_mirror: LiveMirrorConfig = Field(default_factory=LiveMirrorConfig)
+    whatsapp: WhatsAppConfig = Field(default_factory=WhatsAppConfig)
 
     database_url: str = "postgresql://ilhambintang@localhost:5432/object_cv"
     # only used when dedup.store=sqlite (dev/test fallback)

@@ -25,6 +25,7 @@ import SettingsTab from "./components/SettingsTab";
 import MfaSettings from "./components/MfaSettings";
 import AccountSettings from "./components/AccountSettings";
 import UsersTab from "./components/UsersTab";
+import WhatsAppTab from "./components/WhatsAppTab";
 import ExcelImportHistory from "./components/ExcelImportHistory";
 const DailyReportTab = lazy(() => import("./components/DailyReportTab"));
 const Dashboard = lazy(() => import("./components/Dashboard"));
@@ -275,7 +276,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) || (user.pjt_code && requestedPath === settingsPath)
     ? requestedPath : labelsPath) : readOnly && requestedPage !== "/awb/rescan" && !awbRescanDetailId(requestedPage) && !/^\/(?:dashboard|live|awb(?:\/\d+)?|matrix|settings|labels(?:\/guide)?)$/.test(requestedPage)
     ? warehousePath("/dashboard", user.access)
-    : (requestedPage === "/users" || excelImportPaths.includes(`/${requestedPage.split("/")[1]}`))
+    : (["/users", "/whatsapp"].includes(requestedPage) || excelImportPaths.includes(`/${requestedPage.split("/")[1]}`))
       ? warehousePath("/dashboard", user.access) : requestedPath;
   const canOpenRequested = canOpenMenu(requestedPage, menus);
   const defaultPage = menus[0]?.path ?? "/no-access";
@@ -575,6 +576,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
             : <LabelsTab printOnly={printOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
           {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} warehouse={user.access} readOnly={readOnly || (printOnly && !user.pjt_code)} canDownloadTemplate={!readOnly} />}
           {admin && activePath === "/users" && <UsersTab />}
+          {admin && activePath === "/whatsapp" && <WhatsAppTab />}
           {admin && excelImportPaths.includes(activePath) &&
             <ExcelImportHistory key={activePath} global importId={importDetailId} labelImport={activePath === "/label-import-history"}
               onOpenDetail={(id) => navigate(id ? `${activePath}/detail/${id}` : activePath)} />}

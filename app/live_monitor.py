@@ -59,6 +59,17 @@ def _preview(connection, warehouse, machine_id, view):
     return state.live_previews[key]
 
 
+def machine_live_state(state, warehouse: str, machine_id: str) -> tuple[bool, float]:
+    """Whether a machine streams right now (top or side view) and its last frame wall time (0 if never).
+
+    Shared by the Live Monitor cards and the WhatsApp notifier so both always agree."""
+    previews = getattr(state, "live_previews", {})
+    views = [previews.get((warehouse, machine_id, view)) for view in ("top", "side")]
+    live = any(preview is not None and preview.fresh() for preview in views)
+    last = max((preview.received_wall for preview in views if preview is not None), default=0)
+    return live, last
+
+
 def _publisher_authorized(connection, warehouse):
     token = connection.app.state.settings.live_mirror.token_for(warehouse)
     supplied = connection.headers.get("authorization", "")
@@ -208,12 +219,9 @@ async def live_machines(request: Request):
     except Exception:  # noqa: BLE001 — stream status stays useful while the store is down
         logger.exception("Live Monitor queue counts unavailable")
         waiting = None
-    previews = getattr(state, "live_previews", {})
     items = []
     for machine in machines:
-        views = {view: previews.get((warehouse, machine["machine_id"], view)) for view in ("top", "side")}
-        live = any(preview is not None and preview.fresh() for preview in views.values())
-        last = max((preview.received_wall for preview in views.values() if preview is not None), default=0)
+        live, last = machine_live_state(state, warehouse, machine["machine_id"])
         items.append({
             **machine,
             "status": "live" if live else "offline",

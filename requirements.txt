@@ -25,3 +25,5 @@ esdk-obs-python>=3.26.6,<4
 
 google-auth[requests]>=2.0,<3
 cryptography>=46,<47
+# WhatsApp Live X-ray notifications (Live Monitor host only; needs system libmagic)
+neonize>=0.12.4,<0.13
