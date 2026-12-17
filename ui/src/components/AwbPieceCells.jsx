@@ -2,8 +2,7 @@ import { StatusBadge } from "./Badge";
 import { formatTableDateTime } from "../tableDates";
 import { ceisaResponseTimestamp, formatCeisaResponse } from "../ceisaResponse";
 import { shipmentLabels } from "../shipmentLabels";
-import Badge from "./Badge";
-import { OVERSIZED_LABEL, captureTimestamp, isOversized } from "../capturePhotos";
+import { captureTimestamp } from "../capturePhotos";
 
 export { captureTimestamp };
 
@@ -34,10 +33,7 @@ export default function AwbPieceCells({ item, manifest, warehouse, number, onOpe
     <td>{item.pjt_code || "—"}</td>
     <td title={manifest?.status === "unavailable" ? "Manifest tidak tersedia" : undefined}>{manifest ? (manifest.data?.origin ?? "—") : "…"}</td>
     <td>{warehouse === "bgd" ? "IDCGK" : manifest ? manifest.data?.destination || "—" : "…"}</td>
-    <td>{item.status ? <span className="awb-status-badges">
-      <StatusBadge status={item.status}>{item.status === "PAIRED" ? "COMPLETE" : item.status}</StatusBadge>
-      {isOversized(item) && <Badge tone="info">{OVERSIZED_LABEL}</Badge>}
-    </span> : "—"}</td>
+    <td>{item.status ? <StatusBadge status={item.status}>{item.status === "PAIRED" ? "COMPLETE" : item.status}</StatusBadge> : "—"}</td>
     <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
     <td>{item.status ? <StatusBadge status={(item.status_ceisa ?? "queued").toUpperCase()} /> : "—"}</td>
     <td>{formatCeisaResponse(item) || "—"}</td>

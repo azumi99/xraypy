@@ -1,5 +1,4 @@
-import Badge, { StatusBadge } from "./Badge";
-import { OVERSIZED_LABEL, isOversized } from "../capturePhotos";
+import { StatusBadge } from "./Badge";
 import { formatTableDateTime } from "../tableDates";
 import TableFilterForm from "./TableFilterForm";
 import PaginatedTable from "./PaginatedTable";
@@ -316,10 +315,7 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
             <td title={group.origin === null ? "Manifest tidak tersedia" : undefined}>{group.origin ?? "…"}</td>
             <td>{warehouse === "bgd" ? "IDCGK" : group.destination || "—"}</td>
             <td>{group.scanned} / {group.status === "LOADING" ? "…" : group.expected ?? "tidak tersedia"}</td>
-            <td><span className="awb-status-badges">
-              <StatusBadge status={group.status} />
-              {group.items.some(isOversized) && <Badge tone="info">{OVERSIZED_LABEL}</Badge>}
-            </span></td>
+            <td><StatusBadge status={group.status} /></td>
             <td>{captureRange(group.items)}</td>
             <td><span className="inline-flex gap-1">
               {[...new Set(group.items.map((item) => (item.status_ceisa ?? "queued").toUpperCase()))].map((status) =>

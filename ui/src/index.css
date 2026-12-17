@@ -775,10 +775,3 @@
 }
 .capture-direction-option:disabled:not([aria-pressed="true"]) { opacity: .6; }
 
-/* Status cell with an extra OVERSIZED CARGO badge next to COMPLETE */
-.awb-status-badges {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
