@@ -119,7 +119,17 @@ def _save_original(path: Path, bgra: np.ndarray):
     return _write_capture(path, mark_pending_png(encode_png(bgra)))
 
 
-def _save_capture(path: Path, bgra: np.ndarray, view: str, awb=None, *, captured_at=None, owned=None, dir_fd=None) -> None:
+# The footer is sized for X-ray crops (about 250 px across); larger phone photos scale it up.
+FOOTER_REFERENCE_SIDE = 250
+
+
+def phone_footer_scale(bgra: np.ndarray) -> float:
+    """Footer scale for an oversized cargo phone photo, from its shorter side."""
+    return max(1.0, min(bgra.shape[:2]) / FOOTER_REFERENCE_SIDE)
+
+
+def _save_capture(path: Path, bgra: np.ndarray, view: str, awb=None, *, captured_at=None, owned=None, dir_fd=None,
+                  footer_scale: float = 1.0) -> None:
     def field(name):
         value = getattr(awb, name, None)
         return str(value).strip() if value is not None and str(value).strip() else "-"
@@ -129,9 +139,10 @@ def _save_capture(path: Path, bgra: np.ndarray, view: str, awb=None, *, captured
     view_code = "T" if view == "top" else "S"
     footer = f"{field('hawb_number')}_{view_code}_{field('part')}"
     height, width = bgra.shape[:2]
-    font = ImageFont.truetype(str(Path(__file__).with_name("assets") / "poppins" / "Poppins-Bold.ttf"), 7)
-    padding = min(3, max(0, (width - 1) // 2))
-    line_height = 9
+    font = ImageFont.truetype(str(Path(__file__).with_name("assets") / "poppins" / "Poppins-Bold.ttf"),
+                              round(7 * footer_scale))
+    padding = min(round(3 * footer_scale), max(0, (width - 1) // 2))
+    line_height = round(9 * footer_scale)
     limit = width - 2 * padding
     footer_lines = []
     while footer:

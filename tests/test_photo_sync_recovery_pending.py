@@ -93,3 +93,20 @@ def test_concurrent_finalizers(tmp_path):
         results = list(pool.map(finalize, ("top", "side")))
     assert sorted(results) == [False, True]
     assert is_final_png(path.read_bytes())
+
+
+@pytest.mark.parametrize("site", ["bgd", "cas"])
+def test_recovery_scales_the_footer_of_oversized_phone_photos(tmp_path, site):
+    sync = PhotoSync(SimpleNamespace(photo_sync_enabled=True, crop_dir=tmp_path,
+                     photo_sync_outbox_path=tmp_path / "outbox", photo_sync_bgd_token="b",
+                     photo_sync_cas_token="c", photo_sync_url="https://example.test"), None)
+    image = np.full((1200, 1600, 4), 80, dtype=np.uint8)
+    awb = SimpleNamespace(awb_number="M", hawb_number="HAWB", part=1, total=1)
+    prefix = "cas/" if site == "cas" else ""
+    for batch, scale in (("oversized-20261217-000000-abcdef", 4.8), ("20261217-000000-abcdef", 1.0)):
+        ref = f"{prefix}{batch}/seq_1_top.png"
+        _save_original(tmp_path / ref, image)
+        sync._recover_pending(site, ref, "top", awb)
+        expected = tmp_path / f"{site}-{scale}.png"
+        _save_capture(expected, image, "top", awb, footer_scale=scale)
+        assert (tmp_path / ref).read_bytes() == expected.read_bytes()

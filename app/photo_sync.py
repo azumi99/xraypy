@@ -224,7 +224,8 @@ class PhotoSync:
         import cv2
         import numpy as np
 
-        from .pipeline import _save_capture
+        from .dedup.store import OVERSIZED_BATCH_PREFIX
+        from .pipeline import _save_capture, phone_footer_scale
 
         parts = self._parts(site, ref)
         directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -246,8 +247,9 @@ class PhotoSync:
             image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
             if image is None or len(image.shape) != 3 or image.shape[2] != 4:
                 raise ValueError("invalid pending image")
-            _save_capture(Path(parts[-1]), image, view, awb,
-                          owned=(info.st_dev, info.st_ino), dir_fd=directory)
+            oversized = any(part.startswith(OVERSIZED_BATCH_PREFIX) for part in parts[:-1])
+            _save_capture(Path(parts[-1]), image, view, awb, owned=(info.st_dev, info.st_ino), dir_fd=directory,
+                          footer_scale=phone_footer_scale(image) if oversized else 1.0)
         finally:
             os.close(directory)
 

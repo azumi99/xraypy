@@ -79,6 +79,8 @@ async def test_oversized_cargo_is_stored_like_an_xray_capture(app, store, wareho
                 assert await store.photo_reference_exists(ref)
             top = cv2.imdecode(np.frombuffer((app.state.crop_dir / parcel["crop_ref"]).read_bytes(), np.uint8), cv2.IMREAD_UNCHANGED)
             assert top.shape[1] == 1600 and top.shape[2] == 4  # downscaled BGRA, plus the footer rows
+            # The HAWB footer scales with the photo (1200 px shorter side -> 4.8x the X-ray footer).
+            assert top.shape[0] - 1200 == round(9 * 4.8) + 2 * round(3 * 4.8)
             record = await store.get(parcel["id"])
             assert record.awb_id == item["id"] and record.oversized_cargo
             assert events.get_nowait()["type"] == "awb.inserted"

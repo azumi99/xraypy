@@ -613,7 +613,7 @@ async def insert_oversized(
     koli); the koli never enters the X-ray queue, and a WAITING koli of the same QR leaves it.
     """
     from ..dedup.store import OVERSIZED_BATCH_PREFIX, new_batch_id
-    from ..pipeline import _save_capture, _save_original
+    from ..pipeline import _save_capture, _save_original, phone_footer_scale
 
     try:
         body = AwbBody(qr_code=qr_code, proof_token=proof_token)
@@ -669,7 +669,8 @@ async def insert_oversized(
     finalized = []
     for path, image, view, ref, token in zip(paths, images, ("top", "side"), refs, owned, strict=True):
         try:
-            await asyncio.to_thread(_save_capture, path, image, view, awb, owned=token)
+            await asyncio.to_thread(_save_capture, path, image, view, awb, owned=token,
+                                    footer_scale=phone_footer_scale(image))
             finalized.append(ref)
         except Exception:  # noqa: BLE001 — the pending original stays; photo sync recovery finalizes it
             logger.exception("failed finalizing oversized cargo photo %s", view)
