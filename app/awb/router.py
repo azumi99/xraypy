@@ -25,7 +25,16 @@ from ..live import live_resources
 from ..security import identity, require_operator
 from ..warehouse import current_warehouse
 from ..xray_machines import MachineChoiceError, queue_machine, warehouse_machines
-from .manifest import fetch_cas_bc11, fetch_manifest, mawb_candidates, search_cas_bc11, search_flights, suggest_cas_bc11
+from .manifest import (
+    fetch_cas_bc11,
+    fetch_manifest,
+    mawb_candidates,
+    search_bgd_bc11,
+    search_cas_bc11,
+    search_flights,
+    suggest_bgd_bc11,
+    suggest_cas_bc11,
+)
 from .service import AwbPairedError
 
 logger = logging.getLogger(__name__)
@@ -378,15 +387,17 @@ async def list_table(
     warehouse = current_warehouse()
     bc11 = bc11.strip()
     bc11_mawbs = None
+    bc11_pairs = None
     if bc11:
-        if warehouse != "cas":
-            raise HTTPException(422, "Filter BC11 tersedia untuk gudang CAS.")
         try:
-            bc11_mawbs = await search_cas_bc11(bc11)
+            if warehouse == "cas":
+                bc11_mawbs = await search_cas_bc11(bc11)
+            else:
+                bc11_pairs = await search_bgd_bc11(bc11)
         except Exception as exc:
-            logger.warning("CAS BC11 filter unavailable: %s", type(exc).__name__)
-            raise HTTPException(503, "Manifest CAS tidak tersedia untuk filter BC11.") from exc
-        if not bc11_mawbs:
+            logger.warning("%s BC11 filter unavailable: %s", warehouse.upper(), type(exc).__name__)
+            raise HTTPException(503, f"Manifest {warehouse.upper()} tidak tersedia untuk filter BC11.") from exc
+        if not (bc11_mawbs or bc11_pairs):
             return {"items": [], "record_count": 0, "row_count": 0}
     flight_pairs = None
     if flight.strip():
@@ -397,6 +408,14 @@ async def list_table(
             raise HTTPException(503, "Manifest tidak tersedia untuk filter Flight.") from None
         if not flight_pairs:
             return {"items": [], "record_count": 0, "row_count": 0}
+    if bc11_pairs is not None:
+        # Both filters match manifest (MAWB, HAWB) pairs; the table compares them trimmed.
+        if flight_pairs is not None:
+            flight_keys = {(str(m).strip(), str(h).strip()) for m, h in flight_pairs}
+            bc11_pairs = [pair for pair in bc11_pairs if pair in flight_keys]
+            if not bc11_pairs:
+                return {"items": [], "record_count": 0, "row_count": 0}
+        flight_pairs = bc11_pairs
     items, records, rows = await request.app.state.store.awb_table_page(
         grouped=grouped, page=page, limit=limit, mawb=mawb.strip(), hawb=hawb.strip(),
         clearance=clearance.strip(), start=start, end=end, flight_pairs=flight_pairs, bc11_mawbs=bc11_mawbs,
@@ -421,12 +440,11 @@ async def table_suggestions(
     _: None = Depends(require_operator),
 ) -> list[str]:
     if field == "bc11":
-        if current_warehouse() != "cas":
-            return []
+        warehouse = current_warehouse()
         try:
-            return await suggest_cas_bc11(q.strip())
+            return await (suggest_cas_bc11 if warehouse == "cas" else suggest_bgd_bc11)(q.strip())
         except Exception as exc:
-            logger.warning("CAS BC11 suggestions unavailable: %s", type(exc).__name__)
+            logger.warning("%s BC11 suggestions unavailable: %s", warehouse.upper(), type(exc).__name__)
             raise HTTPException(503, "Saran BC11 tidak tersedia.") from exc
     if field != "flight":
         return await request.app.state.store.awb_table_suggestions(field, q.strip())

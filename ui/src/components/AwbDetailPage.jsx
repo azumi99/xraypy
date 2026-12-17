@@ -65,11 +65,27 @@ function PhotoImage({ reference, alt, zoomable = false, compact = false }) {
 }
 
 /** Halaman detail AWB (route /awb/:id) — foto 2 POV + info parcel + audit. */
+// Same layout as CAS; the BGD manifest (imp_hostawb) has no Nomor AJU.
 const BGD_MANIFEST_FIELDS = [
-  ["Penerbangan", [["MAWB", "mawb"], ["HAWB", "hawb"], ["Airlines", "airlines_code"], ["Flight", "flight_no"], ["Tanggal penerbangan", "date_of_flight"], ["Asal", "origin"]]],
-  ["Kargo", [["Jumlah", "quantity"], ["Berat", "weight"], ["Volume", "volume"], ["HS code", "hs_code"], ["Deskripsi", "description_goods"], ["Nomor bag", "bag_number"]]],
-  ["Pengirim & Penerima", [["Pengirim", "shipper_name"], ["Kota pengirim", "shipper_city"], ["Penerima", "consignee_name"], ["Kota penerima", "consignee_city"], ["Negara penerima", "consignee_country"]]],
-  ["Dokumen", [["Nomor AJU", "nomor_aju"], ["BC11", "bc11"], ["Tanggal BC", "tgl_bc"], ["SPPB", "sppb"], ["Tanggal SPPB", "tgl_sppb"], ["Tanggal masuk", "date_entry"], ["Waktu masuk", "time_entry"]]],
+  ["Rute pengiriman", [
+    ["MAWB", "mawb"], ["HAWB", "hawb"], ["Tanggal HAWB", "hawb_date"], ["Airlines", "airlines_code"], ["Flight", "flight_no"],
+    ["Tanggal penerbangan", "date_of_flight"], ["Pelabuhan asal", "origin"], ["Pelabuhan akhir", "destination"],
+  ]],
+  ["Kargo", [
+    ["Jumlah kemasan", "quantity"], ["Berat bruto", "weight"], ["Volume", "volume"],
+    ["HS code", "hs_code"], ["Nomor bag", "bag_number"], ["Deskripsi barang", "description_goods"],
+  ]],
+  ["Pengirim & Penerima", [
+    ["Pengirim", "shipper_name"], ["Alamat pengirim", "shipper_address"],
+    ["Kota pengirim", "shipper_city"], ["Negara pengirim", "shipper_country"],
+    ["Penerima", "consignee_name"], ["Alamat penerima", "consignee_address"],
+    ["Kota penerima", "consignee_city"], ["Negara penerima", "consignee_country"],
+  ]],
+  ["Dokumen", [
+    ["BC11", "bc11"], ["Tanggal BC11", "tgl_bc"], ["Nomor pos", "no_pos"], ["Nomor subpos", "no_sub_pos"],
+    ["Nomor sub-subpos", "no_sub_sub_pos"], ["SPPB", "sppb"], ["Tanggal SPPB", "tgl_sppb"],
+    ["Tanggal masuk", "date_entry"], ["Waktu masuk", "time_entry"],
+  ]],
 ];
 
 const CAS_MANIFEST_FIELDS = [
@@ -111,14 +127,16 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
   const [notFound, setNotFound] = useState(false);
   const [audit, setAudit] = useState([]);
   const [manifest, setManifest] = useState(null);
-  const manifestData = manifest?.status === "found" ? manifest.data : null;
-  const manifestFields = warehouse === "cas"
-    ? CAS_MANIFEST_FIELDS.map(([title, fields]) => [title, fields.filter(([, key]) => {
+  // BGD imports all land at Soekarno-Hatta; the AWB table shows the same IDCGK.
+  const manifestData = manifest?.status === "found"
+    ? (warehouse === "bgd" ? { destination: "IDCGK", ...manifest.data } : manifest.data) : null;
+  // Only fields the manifest actually filled in; the goods description always shows.
+  const manifestFields = (warehouse === "cas" ? CAS_MANIFEST_FIELDS : BGD_MANIFEST_FIELDS)
+    .map(([title, fields]) => [title, fields.filter(([, key]) => {
       if (key === "description_goods") return true;
       const value = manifestData?.[key];
       return value != null && !["", "-", "—"].includes(String(value).trim());
-    })]).filter(([, fields]) => fields.length)
-    : BGD_MANIFEST_FIELDS;
+    })]).filter(([, fields]) => fields.length);
   const [manifestAttempt, setManifestAttempt] = useState(0);
   const [error, setError] = useState(false);
   const [groupItems, setGroupItems] = useState([]);

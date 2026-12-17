@@ -764,9 +764,39 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         login("bgd")
         assert client.get(recent).json()["items"] == []
         assert client.get(table).json()["record_count"] == 0
-        assert client.get(table, params={"bc11": "000123"}).status_code == 422
-        assert client.get(suggestions, params={"field": "bc11", "q": "001"}).json() == []
         assert client.get(suggestions, params={"field": "status_ceisa"}).json() == []
+        token = warehouse_context.set("bgd")
+        try:
+            bgd_one = asyncio.run(store.insert_awb("BGD-M1", hawb_number="BH1"))
+            asyncio.run(store.insert_awb("BGD-M1", hawb_number="BH2"))
+            bgd_three = asyncio.run(store.insert_awb("BGD-M2", hawb_number="BH3"))
+        finally:
+            warehouse_context.reset(token)
+        bgd_bc11 = {"000777": [("BGD-M1", "BH1"), ("BGD-M2", "BH3")]}
+
+        def search_bgd_bc11(number, *, suggestions=False):
+            if suggestions:
+                return [value for value in bgd_bc11 if number in value]
+            return bgd_bc11.get(number, [])
+
+        monkeypatch.setattr(manifest, "_search_bgd_bc11", search_bgd_bc11)
+        bgd_rows = client.get(table, params={"bc11": " 000777 "}).json()
+        assert sorted(row["id"] for row in bgd_rows["items"]) == sorted([bgd_one.id, bgd_three.id])
+        assert client.get(table, params={"bc11": "000999"}).json()["row_count"] == 0
+        assert client.get(suggestions, params={"field": "bc11", "q": "077"}).json() == ["000777"]
+        # BC11 and Flight both narrow to manifest pairs; only pairs in both remain.
+        monkeypatch.setattr(manifest, "_flight_search", lambda warehouse, query, *, suggestions: [("BGD-M2 ", "BH3")])
+        both = client.get(table, params={"bc11": "000777", "flight": "GA"}).json()
+        assert [row["id"] for row in both["items"]] == [bgd_three.id]
+        monkeypatch.setattr(manifest, "_flight_search", lambda warehouse, query, *, suggestions: [("BGD-M1", "BH2")])
+        assert client.get(table, params={"bc11": "000777", "flight": "GA"}).json()["row_count"] == 0
+
+        def unavailable(number, *, suggestions=False):
+            raise OSError("down")
+
+        monkeypatch.setattr(manifest, "_search_bgd_bc11", unavailable)
+        assert client.get(table, params={"bc11": "000777"}).status_code == 503
+        assert client.get(suggestions, params={"field": "bc11", "q": "077"}).status_code == 503
         login("cas")
         key = {"mawb": "M1", "hawb": "H1"}
         assert client.post(f"{path}/delete", json=key).json() == {"deleted": 1}

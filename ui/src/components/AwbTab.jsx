@@ -15,8 +15,7 @@ import { shipmentLabels } from "../shipmentLabels";
 
 const EMPTY_ITEMS = [];
 const filterFieldsFor = (warehouse) => {
-  const fields = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", shipmentLabels(warehouse).clearanceType], ["flight", "Flight"], ["status_ceisa", "Status CEISA"]];
-  return warehouse === "cas" ? [...fields, ["bc11", "BC11"]] : fields;
+  return [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", shipmentLabels(warehouse).clearanceType], ["flight", "Flight"], ["status_ceisa", "Status CEISA"], ["bc11", "BC11"]];
 };
 const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", bc11: "", status_ceisa: "", from: "", to: "", oversized: false };
 function captureRange(items) {
@@ -43,7 +42,6 @@ function captureFilterBound(value, end = false) {
 }
 
 export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetail, onEvent, connected, warehouse, readOnly = false }) {
-  const showBc11 = warehouse === "cas";
   const pieceColumns = awbPieceColumns(warehouse);
   if (!readOnly) pieceColumns.splice(-1, 0, "Aksi");
   const filterFields = filterFieldsFor(warehouse);
@@ -296,7 +294,7 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
         recordLabel="AWB" recordCount={result?.data.record_count ?? 0}
         groupCount={grouped ? result?.data.row_count ?? 0 : undefined}>
         <thead>
-          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>{showBc11 ? "BC11" : "Nomor AJU"}</th><th>{labels.clearanceType}</th><th>{labels.pjtCode}</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
+          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>BC11</th><th>{labels.clearanceType}</th><th>{labels.pjtCode}</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
           <tr>{pieceColumns.map((label) => <th key={label}>{label}</th>)}</tr>}
         </thead>
         <tbody>
@@ -309,7 +307,7 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
             <td><button type="button" className="awb-number" onClick={(event) => { event.stopPropagation(); onOpenDetail?.(group.items[0].id); }}>
               {group.hawbGroups[0].hawb || "—"}
             </button></td>
-            <td>{(showBc11 ? group.items[0].bc11 : group.hawbGroups[0].nomorAju.join(", ")) || "—"}</td>
+            <td>{(warehouse === "cas" ? group.items[0].bc11 : group.hawbGroups[0].bc11.join(", ")) || "—"}</td>
             <td>{group.items[0].clearance_types?.join(", ") || "—"}</td>
             <td>{group.items[0].pjt_code || "—"}</td>
             <td title={group.origin === null ? "Manifest tidak tersedia" : undefined}>{group.origin ?? "…"}</td>

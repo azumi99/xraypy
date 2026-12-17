@@ -9,13 +9,15 @@ from dotenv import dotenv_values
 logger = logging.getLogger(__name__)
 
 FIELDS = {
-    "MasterAWB": "mawb", "HostAWB": "hawb", "airlinescode": "airlines_code",
+    "MasterAWB": "mawb", "HostAWB": "hawb", "tglAWB": "hawb_date", "airlinescode": "airlines_code",
     "FlightNo": "flight_no", "DateOfFlight": "date_of_flight", "Origin": "origin",
     "Quantity": "quantity", "Weight": "weight", "Volume": "volume", "HSCode": "hs_code",
     "DescriptionGoods": "description_goods", "shippername": "shipper_name",
-    "shippercity": "shipper_city", "Consigneename": "consignee_name",
+    "shipperaddress": "shipper_address", "shippercity": "shipper_city", "shippercountry": "shipper_country",
+    "Consigneename": "consignee_name", "Consigneeaddress": "consignee_address",
     "Consigneecity": "consignee_city", "Consigneecountry": "consignee_country",
-    "bc11": "bc11", "tglbc": "tgl_bc", "SPPB": "sppb", "TGLSPPB": "tgl_sppb",
+    "bc11": "bc11", "tglbc": "tgl_bc", "nopos": "no_pos", "subpos": "no_sub_pos", "subsubpos": "no_sub_sub_pos",
+    "SPPB": "sppb", "TGLSPPB": "tgl_sppb",
     "DateEntry": "date_entry", "TimeEntry": "time_entry", "BagNumber": "bag_number",
 }
 CAS_FIELDS = {
@@ -194,6 +196,49 @@ async def search_cas_bc11(number):
 
 async def suggest_cas_bc11(query):
     return await asyncio.to_thread(_search_cas_bc11, query, suggestions=True)
+
+
+def _decode(value):
+    return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+
+
+def _search_bgd_bc11(number, *, suggestions=False):
+    """BGD keeps BC11 per HAWB row: matching (MAWB, HAWB) pairs on their newest row, or BC11 suggestions."""
+    conn = _connect("bgd")
+    try:
+        with conn.cursor() as cursor:
+            if suggestions:
+                pattern = "%" + number.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+                cursor.execute(
+                    """SELECT DISTINCT TRIM(bc11) AS value FROM imp_hostawb
+                       WHERE TRIM(bc11) <> '' AND LOWER(TRIM(bc11)) LIKE %s ESCAPE '!'
+                       ORDER BY value LIMIT 10""",
+                    (pattern,),
+                )
+                return [_decode(row["value"]) for row in cursor.fetchall()]
+            cursor.execute(
+                """SELECT DISTINCT BINARY m.MasterAWB AS mawb, BINARY m.HostAWB AS hawb
+                   FROM imp_hostawb m
+                   WHERE m.MasterAWB <> '' AND m.HostAWB <> '' AND TRIM(m.bc11) = %s
+                     AND NOT EXISTS (
+                         SELECT 1 FROM imp_hostawb newer
+                         WHERE newer.MasterAWB=m.MasterAWB AND newer.HostAWB=m.HostAWB
+                           AND BINARY newer.MasterAWB=BINARY m.MasterAWB
+                           AND BINARY newer.HostAWB=BINARY m.HostAWB AND newer.noid>m.noid
+                     )""",
+                (number,),
+            )
+            return sorted({(_decode(row["mawb"]).strip(), _decode(row["hawb"]).strip()) for row in cursor.fetchall()})
+    finally:
+        conn.close()
+
+
+async def search_bgd_bc11(number):
+    return await asyncio.to_thread(_search_bgd_bc11, number)
+
+
+async def suggest_bgd_bc11(query):
+    return await asyncio.to_thread(_search_bgd_bc11, query, suggestions=True)
 
 
 def _mawb_lookup(warehouse, hawb):

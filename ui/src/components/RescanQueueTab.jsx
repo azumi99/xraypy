@@ -94,7 +94,6 @@ export default function RescanQueueTab({ initialStatus = "", warehouse, items, l
           <tbody>
             {visible.map((item, index) => <tr className="cursor-pointer" key={item.id} onClick={() => onOpenDetail(item.id)}>
               <AwbPieceCells item={awbData[item.id]?.awb ?? { ...item, status: undefined }}
-                fallbackNomorAju={item.nomor_aju}
                 manifest={awbData[item.id]?.manifest} warehouse={warehouse}
                 number={(page - 1) * pageSize + index + 1} onOpen={() => onOpenDetail(item.id)} />
               <td><RescanStatus status={item.status} /></td>

@@ -10,16 +10,21 @@ export const CEISA_TIME_COLUMN = "Waktu Response CEISA";
 export function awbPieceColumns(warehouse) {
   const labels = shipmentLabels(warehouse);
   return [
-    "#", "MAWB", "HAWB", warehouse === "cas" ? "BC11" : "Nomor AJU", "Pieces", labels.clearanceType,
+    "#", "MAWB", "HAWB", "BC11", "Pieces", labels.clearanceType,
     labels.pjtCode, "Origin", "Destination", "Status", "Waktu X-ray (WIB)", "STATUS CEISA",
     "CEISA Response", CEISA_TIME_COLUMN,
   ];
 }
 export const AWB_PAGE_SIZES = [10, 25, 50];
 
-export default function AwbPieceCells({ item, manifest, warehouse, number, onOpen, fallbackNomorAju, children }) {
+// CAS reads BC11 from its PLP tables (item.bc11); BGD has it on the manifest row.
+export function awbBc11(item, manifest, warehouse) {
+  if (warehouse === "cas") return item.bc11;
+  return manifest?.status === "found" ? String(manifest.data?.bc11 ?? "").trim() : "";
+}
+
+export default function AwbPieceCells({ item, manifest, warehouse, number, onOpen, children }) {
   const captured = captureTimestamp(item);
-  const documentNumber = warehouse === "cas" ? item.bc11 : manifest?.data?.nomor_aju || fallbackNomorAju;
   return <>
     <td className="muted">{number}</td>
     <td><button type="button" className="awb-number" onClick={(event) => {
@@ -27,7 +32,7 @@ export default function AwbPieceCells({ item, manifest, warehouse, number, onOpe
       onOpen();
     }}>{item.awb_number || "—"}</button></td>
     <td>{item.hawb_number ?? "—"}</td>
-    <td>{documentNumber || "—"}</td>
+    <td>{awbBc11(item, manifest, warehouse) || "—"}</td>
     <td>{item.part != null ? `${item.part} / ${item.total ?? "—"}` : "—"}</td>
     <td>{item.clearance_types?.join(", ") || "—"}</td>
     <td>{item.pjt_code || "—"}</td>

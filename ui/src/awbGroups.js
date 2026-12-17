@@ -18,13 +18,13 @@ export function groupAwbs(items, manifests, { byHawb = false } = {}) {
       const manifest = manifests[item.id];
       const key = hawb || `missing:${item.id}`;
       if (!hawbs.has(key)) hawbs.set(key, {
-        hawb, items: [], scanned: 0, nomorAju: new Set(), incompleteManifest: false,
+        hawb, items: [], scanned: 0, bc11: new Set(), incompleteManifest: false,
       });
       const detail = hawbs.get(key);
       detail.items.push(item);
       if (item.status === "PAIRED") detail.scanned += 1;
-      const nomorAju = manifest?.status === "found" ? String(manifest.data?.nomor_aju ?? "").trim() : "";
-      if (nomorAju) detail.nomorAju.add(nomorAju);
+      const bc11 = manifest?.status === "found" ? String(manifest.data?.bc11 ?? "").trim() : "";
+      if (bc11) detail.bc11.add(bc11);
       if (!hawb) { unavailable = true; continue; }
       if (!manifest) { loading = true; detail.incompleteManifest = true; continue; }
       const raw = manifest.data?.quantity;
@@ -59,7 +59,7 @@ export function groupAwbs(items, manifests, { byHawb = false } = {}) {
     const hawbGroups = [...hawbs.values()].map((detail) => ({
       hawb: detail.hawb, items: detail.items, scanned: detail.scanned,
       expected: detail.incompleteManifest ? null : quantities.get(detail.hawb) ?? null,
-      nomorAju: [...detail.nomorAju].sort(),
+      bc11: [...detail.bc11].sort(),
     }));
     return { ...group, scanned, expected, status, airlines, origin, destination: [...destinationSet].sort().join(", "), hawbGroups };
   });
