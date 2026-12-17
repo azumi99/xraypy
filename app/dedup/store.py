@@ -69,6 +69,22 @@ class IdentityRecord:
     awb_number: str | None = None
     created_at: datetime | None = None
     device_name: str | None = None
+    # Oversized cargo: phone photos of the goods stored like an X-ray capture (no X-ray, no embedding).
+    oversized_cargo: bool = False
+    photo_source: str | None = None
+    photo_source_side: str | None = None
+    captured_by: str | None = None
+
+
+OVERSIZED_PARCEL_FIELDS = ("oversized_cargo", "photo_source", "photo_source_side", "captured_by")
+OVERSIZED_BATCH_PREFIX = "oversized-"
+
+
+def oversized_parcel_values(row) -> dict:
+    """Oversized columns of a parcel row; absent on rows from partial SELECTs."""
+    keys = row.keys()
+    return {name: (bool(row[name]) if name == "oversized_cargo" else row[name])
+            for name in OVERSIZED_PARCEL_FIELDS if name in keys}
 
 
 @dataclass(slots=True)
@@ -289,6 +305,25 @@ class IdentityStore(ABC):
         qr_scanned: bool = False,
         machine_id: str | None = None,
     ) -> AwbRecord: ...
+
+    @abstractmethod
+    async def save_oversized_capture(
+        self,
+        awb_id: int | None,
+        *,
+        awb_number: str,
+        hawb_number: str,
+        part: int,
+        total: int,
+        batch_id: str,
+        crop_refs: tuple[str, str],
+        sources: tuple[str, str],
+        by: str,
+    ) -> tuple[AwbRecord, IdentityRecord] | None:
+        """Pair a phone-photo parcel with a new koli, or with WAITING koli ``awb_id``.
+
+        Returns None when ``awb_id`` is no longer a WAITING koli without a parcel.
+        """
 
     @abstractmethod
     async def list_awbs(self, status: str | tuple[str, ...] | None = None) -> list[AwbRecord]: ...

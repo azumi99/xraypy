@@ -34,6 +34,7 @@ from .store import (
     IdentityStore,
     SimilarMatch,
     filter_candidates_by_shape,
+    oversized_parcel_values,
     scope_window,
 )
 
@@ -78,6 +79,10 @@ CREATE TABLE IF NOT EXISTS parcel_identity (
     device_name TEXT,
     awb_id INTEGER,
     created_at TEXT NOT NULL,
+    oversized_cargo INTEGER NOT NULL DEFAULT 0,
+    photo_source TEXT,
+    photo_source_side TEXT,
+    captured_by TEXT,
     UNIQUE (batch_id, track_id)
 );
 CREATE TABLE IF NOT EXISTS parcel_embedding (
@@ -355,6 +360,11 @@ class SqliteStore(IdentityStore):
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN device_name TEXT")
                     if "machine_id" not in cols:
                         raw.execute(f"ALTER TABLE {table} ADD COLUMN machine_id TEXT")
+                    if "oversized_cargo" not in cols:
+                        raw.execute(f"ALTER TABLE {table} ADD COLUMN oversized_cargo INTEGER NOT NULL DEFAULT 0")
+                    for field in ("photo_source", "photo_source_side", "captured_by"):
+                        if field not in cols:
+                            raw.execute(f"ALTER TABLE {table} ADD COLUMN {field} TEXT")
                 for table in ("awb_bgd", "awb_cas"):
                     cols = {r[1] for r in raw.execute(f"PRAGMA table_info({table})")}
                     if "machine_id" not in cols:
@@ -906,6 +916,7 @@ class SqliteStore(IdentityStore):
             awb_id=row["awb_id"],
             awb_number=awb_number,
             created_at=datetime.fromisoformat(row["created_at"]) if row["created_at"] else None,
+            **oversized_parcel_values(row),
         )
 
     # -- parcels -------------------------------------------------------------
@@ -936,7 +947,8 @@ class SqliteStore(IdentityStore):
         def run():
             with self._lock:
                 rows = self._connect().execute(
-                    "SELECT id, batch_id, track_id, status, idx, sim_score, crop_ref, crop_ref_side, created_at, device_name "
+                    "SELECT id, batch_id, track_id, status, idx, sim_score, crop_ref, crop_ref_side, created_at, device_name, "
+                    "oversized_cargo, photo_source, photo_source_side, captured_by "
                     "FROM parcel_identity WHERE id IN (SELECT value FROM json_each(?))",
                     (json.dumps(identity_ids),),
                 ).fetchall()
@@ -945,6 +957,7 @@ class SqliteStore(IdentityStore):
                 status=row["status"], idx=row["idx"], sim_score=row["sim_score"],
                 crop_ref=row["crop_ref"], crop_ref_side=row["crop_ref_side"], device_name=row["device_name"],
                 created_at=datetime.fromisoformat(row["created_at"]) if row["created_at"] else None,
+                **oversized_parcel_values(row),
             ) for row in rows}
 
         return await asyncio.to_thread(run)
@@ -1429,6 +1442,42 @@ class SqliteStore(IdentityStore):
             row = conn.execute("SELECT * FROM awb WHERE id=?", (cursor.lastrowid,)).fetchone()
         return _map_awb_row(row)
 
+    async def save_oversized_capture(self, awb_id, *, awb_number, hawb_number, part, total, batch_id,
+                                     crop_refs, sources, by):
+        def run():
+            with self._lock:
+                conn = self._connect()
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    now = self._now()
+                    target = awb_id
+                    if target is None:
+                        target = conn.execute(
+                            "INSERT INTO awb (id, awb_number, hawb_number, part, total, created_at, timecreated, status_ceisa) "
+                            "VALUES (?,?,?,?,?,?,?,'queued')",
+                            (self._next_awb_id(), awb_number, hawb_number, part, total, now, now),
+                        ).lastrowid
+                    elif conn.execute("SELECT id FROM awb WHERE id=? AND status='WAITING' AND parcel_id IS NULL",
+                                      (target,)).fetchone() is None:
+                        conn.rollback()
+                        return None
+                    parcel_id = conn.execute(
+                        "INSERT INTO parcel_identity (batch_id, track_id, idx, status, model_name, model_version, crop_ref, "
+                        "crop_ref_side, awb_id, created_at, oversized_cargo, photo_source, photo_source_side, captured_by) "
+                        "VALUES (?, 1, 1, 'NEW', 'oversized-cargo', 'phone', ?, ?, ?, ?, 1, ?, ?, ?)",
+                        (batch_id, *crop_refs, target, now, *sources, by),
+                    ).lastrowid
+                    conn.execute("UPDATE awb SET status='PAIRED', parcel_id=?, paired_at=?, batch_id=NULL WHERE id=?",
+                                 (parcel_id, now, target))
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                row = conn.execute("SELECT * FROM awb WHERE id=?", (target,)).fetchone()
+                parcel = conn.execute("SELECT * FROM parcel_identity WHERE id=?", (parcel_id,)).fetchone()
+            return _map_awb_row(row), self._map_identity(parcel, awb_number)
+        return await asyncio.to_thread(run)
+
     def _list_awbs_sync(self, status: str | tuple[str, ...] | None) -> list[AwbRecord]:
         with self._lock:
             conn = self._connect()
@@ -1490,7 +1539,7 @@ class SqliteStore(IdentityStore):
             """UPDATE awb SET status='RESCAN', rescan_reason=?, rescan_priority=?,
                       rescan_notes=?, rescan_requested_by=?, rescan_requested_at=?, rescan_queued_at=NULL
                WHERE id=? AND status='PAIRED' AND EXISTS (
-                   SELECT 1 FROM parcel_identity p WHERE p.id=parcel_id
+                   SELECT 1 FROM parcel_identity p WHERE p.id=parcel_id AND p.oversized_cargo = 0
                    AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)
                ) RETURNING *""",
             (reason, priority, notes, requested_by, self._now(), awb_id),

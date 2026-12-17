@@ -1,4 +1,5 @@
-import { StatusBadge } from "./Badge";
+import Badge, { StatusBadge } from "./Badge";
+import { OVERSIZED_LABEL, isOversized } from "../capturePhotos";
 import { formatTableDateTime } from "../tableDates";
 import TableFilterForm from "./TableFilterForm";
 import PaginatedTable from "./PaginatedTable";
@@ -18,7 +19,7 @@ const filterFieldsFor = (warehouse) => {
   const fields = [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", shipmentLabels(warehouse).clearanceType], ["flight", "Flight"], ["status_ceisa", "Status CEISA"]];
   return warehouse === "cas" ? [...fields, ["bc11", "BC11"]] : fields;
 };
-const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", bc11: "", status_ceisa: "", from: "", to: "" };
+const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", bc11: "", status_ceisa: "", from: "", to: "", oversized: false };
 function captureRange(items) {
   let first = Infinity;
   let last = -Infinity;
@@ -74,6 +75,7 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
   }
   if (applied.from) query.set("start", applied.from);
   if (applied.to) query.set("end", applied.to);
+  if (applied.oversized) query.set("oversized", "true");
   const tablePath = `/awb/table?${query}`;
 
   const load = useCallback(async function loadAwbs() {
@@ -266,6 +268,11 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
               </div>
             ))}
           </div>
+          <label className="mt-3 inline-flex items-center gap-2 text-xs font-bold">
+            <input type="checkbox" checked={filters.oversized}
+              onChange={(event) => { const checked = event.target.checked; setFilters((current) => ({ ...current, oversized: checked })); }} />
+            Hanya oversized cargo
+          </label>
           {dateError && <p role="alert" className="text-bad text-xs mt-2">{dateError}</p>}
         </TableFilterForm>
       </section>
@@ -309,7 +316,10 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
             <td title={group.origin === null ? "Manifest tidak tersedia" : undefined}>{group.origin ?? "…"}</td>
             <td>{warehouse === "bgd" ? "IDCGK" : group.destination || "—"}</td>
             <td>{group.scanned} / {group.status === "LOADING" ? "…" : group.expected ?? "tidak tersedia"}</td>
-            <td><StatusBadge status={group.status} /></td>
+            <td><span className="awb-status-badges">
+              <StatusBadge status={group.status} />
+              {group.items.some(isOversized) && <Badge tone="info">{OVERSIZED_LABEL}</Badge>}
+            </span></td>
             <td>{captureRange(group.items)}</td>
             <td><span className="inline-flex gap-1">
               {[...new Set(group.items.map((item) => (item.status_ceisa ?? "queued").toUpperCase()))].map((status) =>

@@ -16,7 +16,7 @@ def contains(value):
 
 
 def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearance, start, end,
-               flight_pairs, bc11_mawbs=None, status_ceisa=""):
+               flight_pairs, bc11_mawbs=None, status_ceisa="", oversized=False):
     schema = "cv." if postgres else ""
     awb = f"{schema}awb"
     parcel = f"{schema}parcel_identity"
@@ -67,6 +67,8 @@ def page_query(*, postgres, warehouse, grouped, page, limit, mawb, hawb, clearan
                 arg = bind(value if postgres else value.astimezone(UTC).isoformat())
                 checks.append(f"{time_column} {op} {arg if postgres else f'julianday({arg})'}")
         piece_conditions.append(f"EXISTS (SELECT 1 FROM {parcel} p WHERE {' AND '.join(checks)})")
+    if oversized:
+        piece_conditions.append(f"EXISTS (SELECT 1 FROM {parcel} p WHERE p.id=a.parcel_id AND p.oversized_cargo = TRUE)")
     if not grouped:
         conditions.extend(piece_conditions)
 

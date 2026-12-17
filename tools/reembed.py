@@ -47,7 +47,7 @@ async def main() -> None:
 
         conn = await asyncpg.connect(settings.database_url)
         rows = await conn.fetch(
-            "SELECT id, crop_ref FROM cv.parcel_identity_bgd WHERE crop_ref IS NOT NULL"
+            "SELECT id, crop_ref FROM cv.parcel_identity_bgd WHERE crop_ref IS NOT NULL AND NOT oversized_cargo"
             " AND (model_name <> $1 OR model_version <> $2) ORDER BY id"
             + (" LIMIT $3" if args.limit else ""),
             embedder.name,
@@ -58,7 +58,9 @@ async def main() -> None:
         import sqlite3
 
         conn = sqlite3.connect(settings.sqlite_path)
-        q = "SELECT id, crop_ref FROM parcel_identity_bgd WHERE crop_ref IS NOT NULL AND (model_name<>? OR model_version<>?) ORDER BY id"
+        # Oversized cargo photos come from a phone, not the X-ray machine: never embedded.
+        q = ("SELECT id, crop_ref FROM parcel_identity_bgd WHERE crop_ref IS NOT NULL AND oversized_cargo = 0"
+             " AND (model_name<>? OR model_version<>?) ORDER BY id")
         rows = conn.execute(q, (embedder.name, embedder.version)).fetchall()
         if args.limit:
             rows = rows[: args.limit]

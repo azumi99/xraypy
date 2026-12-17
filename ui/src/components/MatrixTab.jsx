@@ -1,4 +1,5 @@
 import { formatTableDateTime } from "../tableDates";
+import { captureTimestamp } from "../capturePhotos";
 import TableFilterForm from "./TableFilterForm";
 import TableFilterSection from "./TableFilterSection";
 import TableActionButton from "./TableActionButton";
@@ -16,10 +17,6 @@ const FILTER_FIELDS = [
   ["from", "Dari waktu foto X-ray (WIB)", "datetime-local"],
   ["to", "Sampai waktu foto X-ray (WIB)", "datetime-local"],
 ];
-function captureTimestamp(item) {
-  const parcel = item.parcel;
-  return parcel?.crop_ref || parcel?.crop_ref_side ? Date.parse(parcel.created_at) : NaN;
-}
 
 function orderedPieces(shipment) {
   return [...shipment.records].sort((a, b) =>

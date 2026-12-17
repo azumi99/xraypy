@@ -1,4 +1,5 @@
 import { ceisaResponseMessage, ceisaResponseSteps, ceisaResponseTimestamp, formatCeisaResponse } from "../ceisaResponse";
+import { OVERSIZED_LABEL, capturePhotos } from "../capturePhotos";
 import Badge, { StatusBadge } from "./Badge";
 import RescanDialog from "./RescanDialog";
 import XrayPhotoPreview from "./XrayPhotoPreview";
@@ -249,7 +250,10 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
         <div className="awb-detail-section-title">
           <h3 id="awb-captures-title">Hasil pemindaian</h3>
           <span className="awb-capture-summary">
-            <strong>{displayedItems.filter((item) => item.status !== "REWAITING" && item.parcel?.crop_ref && item.parcel?.crop_ref_side).length} / {displayedItems.length}</strong> bagian dengan dua foto X-ray
+            <strong>{displayedItems.filter((item) => {
+              const photos = capturePhotos(item);
+              return item.status !== "REWAITING" && photos.top && photos.side;
+            }).length} / {displayedItems.length}</strong> bagian dengan dua foto
           </span>
         </div>
         {displayedItems.map((item) => {
@@ -264,6 +268,10 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
             : (previous?.crop_ref || previous?.crop_ref_side)
               ? [{ ...previous, captured_at: previous.created_at }] : [];
           const status = item.status === "PAIRED" ? "COMPLETE" : item.status;
+          const photos = capturePhotos(item, parcel);
+          const views = photos.oversized
+            ? [["Foto fisik 1", photos.top, "foto fisik 1"], ["Foto fisik 2", photos.side, "foto fisik 2"]]
+            : [["Tampak Atas", photos.top, "X-ray tampak atas"], ["Tampak Samping", photos.side, "X-ray tampak samping"]];
           const rescan = rescanFromAwb(item);
           const rescanBadge = rescan && RESCAN_STATUSES[rescan.status];
           return (
@@ -272,6 +280,7 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                 <h4 id={`awb-capture-${item.id}`}>Part {item.part ?? "—"} / {item.total ?? "—"}</h4>
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   {rescanBadge ? <Badge tone={rescanBadge[1]}>{rescanBadge[0]}</Badge> : <StatusBadge status={status} />}
+                  {photos.oversized && <Badge tone="info">{OVERSIZED_LABEL}</Badge>}
                   <span className="inline-flex items-center gap-1.5">
                     <span className="muted text-xs font-bold">Status CEISA</span>
                     <StatusBadge status={(item.status_ceisa ?? "queued").toUpperCase()} />
@@ -287,20 +296,13 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
               </p>}
               <div className="awb-detail-grid awb-capture-grid">
                 <div className="awb-scans">
-                  <div className="awb-scan">
-                    <h5 className="awb-scan-label">Tampak Atas</h5>
-                    {parcel?.crop_ref ? (
-                      <PhotoImage key={parcel.crop_ref} reference={parcel.crop_ref} alt={`X-ray tampak atas ${item.hawb_number ?? item.id}`} zoomable />
-                    ) : <div className="awb-scan-empty">Belum ada foto tampak atas</div>}
-                    {parcel?.crop_ref && <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={parcel.crop_ref} />}
-                  </div>
-                  <div className="awb-scan">
-                    <h5 className="awb-scan-label">Tampak Samping</h5>
-                    {parcel?.crop_ref_side ? (
-                      <PhotoImage key={parcel.crop_ref_side} reference={parcel.crop_ref_side} alt={`X-ray tampak samping ${item.hawb_number ?? item.id}`} zoomable />
-                    ) : <div className="awb-scan-empty">Belum ada foto tampak samping</div>}
-                    {parcel?.crop_ref_side && <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={parcel.crop_ref_side} />}
-                  </div>
+                  {views.map(([label, reference, alt], index) => <div className="awb-scan" key={label}>
+                    <h5 className="awb-scan-label">{label}{photos.sources[index] && <span className="muted font-normal"> · {photos.sources[index]}</span>}</h5>
+                    {reference ? (
+                      <PhotoImage key={reference} reference={reference} alt={`${alt} ${item.hawb_number ?? item.id}`} zoomable />
+                    ) : <div className="awb-scan-empty">Belum ada foto {label.toLowerCase()}</div>}
+                    {reference && <PhotoSyncBadge enabled={syncEnabled} items={syncItems} reference={reference} />}
+                  </div>)}
                 </div>
                 <section className="awb-capture-info" aria-label={`Informasi AWB #${item.id}`}>
                   <h5>Informasi AWB</h5>
@@ -308,7 +310,8 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                     {[
                       ["MAWB", item.awb_number], ["HAWB", item.hawb_number],
                       ["Dibuat", item.created_at], ["Paired", item.paired_at],
-                      ["Waktu capture", parcel?.created_at],
+                      [photos.oversized ? "Waktu foto fisik" : "Waktu capture", photos.at],
+                      ...(photos.oversized ? [["Ditandai oleh", photos.capturedBy]] : []),
                     ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}
                   </dl>
                   {(ceisaMessage || ceisaSteps.length > 0) && <details className="awb-capture-disclosure">

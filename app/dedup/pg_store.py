@@ -26,6 +26,7 @@ from .store import (
     SimilarMatch,
     filter_candidates_by_shape,
     hu_from_json,
+    oversized_parcel_values,
     scope_window,
 )
 
@@ -411,6 +412,7 @@ class PgVectorStore(IdentityStore):
             awb_id=row["awb_id"],
             awb_number=row["awb_number"],
             created_at=row["created_at"],
+            **oversized_parcel_values(row),
         )
 
     _SELECT = """
@@ -432,7 +434,8 @@ class PgVectorStore(IdentityStore):
         if not identity_ids:
             return {}
         rows = await self._run(
-            "SELECT id, batch_id, track_id, status, idx, sim_score, crop_ref, crop_ref_side, created_at, device_name "
+            "SELECT id, batch_id, track_id, status, idx, sim_score, crop_ref, crop_ref_side, created_at, device_name, "
+            "oversized_cargo, photo_source, photo_source_side, captured_by "
             "FROM cv.parcel_identity WHERE id = ANY($1::bigint[])", identity_ids,
         )
         return {row["id"]: IdentityRecord(**dict(row)) for row in rows}
@@ -824,6 +827,31 @@ class PgVectorStore(IdentityStore):
         )
         return _map_awb(row)
 
+    async def save_oversized_capture(self, awb_id, *, awb_number, hawb_number, part, total, batch_id,
+                                     crop_refs, sources, by):
+        assert self._pool is not None
+        async with self._pool.acquire() as conn:
+            conn = _WarehouseConnection(conn)
+            async with conn.transaction():
+                if awb_id is None:
+                    awb_id = await conn.fetchval(
+                        """INSERT INTO cv.awb (awb_number, hawb_number, part, total, timecreated)
+                           VALUES ($1,$2,$3,$4,now()) RETURNING id""", awb_number, hawb_number, part, total)
+                elif await conn.fetchval(
+                        "SELECT id FROM cv.awb WHERE id=$1 AND status='WAITING' AND parcel_id IS NULL FOR UPDATE",
+                        awb_id) is None:
+                    return None
+                parcel_id = await conn.fetchval(
+                    """INSERT INTO cv.parcel_identity (batch_id, track_id, idx, status, model_name, model_version,
+                           crop_ref, crop_ref_side, awb_id, oversized_cargo, photo_source, photo_source_side, captured_by)
+                       VALUES ($1, 1, 1, 'NEW', 'oversized-cargo', 'phone', $2, $3, $4, true, $5, $6, $7) RETURNING id""",
+                    batch_id, *crop_refs, awb_id, *sources, by)
+                # Leaving the queue: the next X-ray parcel must pair with the following koli.
+                row = await conn.fetchrow(
+                    "UPDATE cv.awb SET status='PAIRED', parcel_id=$2, paired_at=now(), batch_id=NULL WHERE id=$1 RETURNING *",
+                    awb_id, parcel_id)
+                return _map_awb(row), await self._get_in_conn(conn, parcel_id)
+
     async def list_awbs(self, status: str | tuple[str, ...] | None = None) -> list[AwbRecord]:
         if status == "WAITING":
             rows = await self._run(
@@ -867,7 +895,7 @@ class PgVectorStore(IdentityStore):
             """UPDATE cv.awb AS a SET status='RESCAN', rescan_reason=$2, rescan_priority=$3,
                       rescan_notes=$4, rescan_requested_by=$5, rescan_requested_at=now(), rescan_queued_at=NULL
                WHERE id=$1 AND status='PAIRED' AND EXISTS (
-                   SELECT 1 FROM cv.parcel_identity p WHERE p.id=a.parcel_id
+                   SELECT 1 FROM cv.parcel_identity p WHERE p.id=a.parcel_id AND NOT p.oversized_cargo
                    AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)
                ) RETURNING *""",
             awb_id, reason, priority, notes, requested_by,

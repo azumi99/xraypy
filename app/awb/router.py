@@ -16,10 +16,10 @@ from typing import Annotated, Any, Literal
 import cv2
 import jwt
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from PIL import Image, UnidentifiedImageError
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, model_validator
 
 from ..live import live_resources
 from ..security import identity, require_operator
@@ -148,6 +148,9 @@ def _dump_with_parcel(a, rec) -> dict[str, Any]:
             "device_name": rec.device_name,
             "sim_score": rec.sim_score,
             "created_at": created,
+            "oversized_cargo": bool(getattr(rec, "oversized_cargo", False)),
+            **({"photo_source": rec.photo_source, "photo_source_side": rec.photo_source_side,
+                "captured_by": rec.captured_by} if getattr(rec, "oversized_cargo", False) else {}),
         }
     return d
 
@@ -222,6 +225,26 @@ async def list_queue_machines(request: Request, _: None = Depends(require_operat
     return {"items": items, "required": len(items) > 1}
 
 
+def _verify_proof(request: Request, body: AwbBody) -> dict[str, Any]:
+    """Claims of a qr-check proof issued to this user for this QR and warehouse."""
+    user = identity(request)
+    if not user or not user.get("email"):
+        raise HTTPException(401, "authentication required")
+    try:
+        claims = jwt.decode(body.proof_token, request.app.state.settings.jwt_secret,
+                            algorithms=["HS256"], options={"require": ["purpose", "sub", "warehouse", "qr", "mawb", "iat", "exp"]})
+        if (claims["purpose"] != "awb-qr-proof" or claims["sub"] != user["email"]
+                or claims["warehouse"] != current_warehouse() or claims["qr"] != body.qr_code
+                or not isinstance(claims["mawb"], str) or not claims["mawb"].strip()
+                or claims["mawb"] != claims["mawb"].strip()
+                or type(claims["iat"]) is not int or type(claims["exp"]) is not int
+                or not 0 < claims["exp"] - claims["iat"] <= 300):
+            raise ValueError("invalid proof claims")
+    except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
+        raise HTTPException(422, "QR proof invalid or expired; run qr-check again and retry") from None
+    return claims
+
+
 @router.post("")
 async def insert_awb(body: AwbBody, request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
     service = request.app.state.awb
@@ -230,22 +253,8 @@ async def insert_awb(body: AwbBody, request: Request, _: None = Depends(require_
     if body.qr_code is not None:
         async with service.qr_locks[current_warehouse()]:
             if body.proof_token is not None:
-                user = identity(request)
-                if not user or not user.get("email"):
-                    raise HTTPException(401, "authentication required")
-                try:
-                    claims = jwt.decode(body.proof_token, request.app.state.settings.jwt_secret,
-                                        algorithms=["HS256"], options={"require": ["purpose", "sub", "warehouse", "qr", "mawb", "iat", "exp"]})
-                    if (claims["purpose"] != "awb-qr-proof" or claims["sub"] != user["email"]
-                            or claims["warehouse"] != current_warehouse() or claims["qr"] != body.qr_code
-                            or not isinstance(claims["mawb"], str) or not claims["mawb"].strip()
-                            or claims["mawb"] != claims["mawb"].strip()
-                            or type(claims["iat"]) is not int or type(claims["exp"]) is not int
-                            or not 0 < claims["exp"] - claims["iat"] <= 300):
-                        raise ValueError("invalid proof claims")
-                    mawb = claims["mawb"]
-                except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
-                    raise HTTPException(422, "QR proof invalid or expired; run qr-check again and retry") from None
+                claims = _verify_proof(request, body)
+                mawb = claims["mawb"]
                 match = await _find_qr_match(body, request, mawb)
             else:
                 mawb, match, _ = await _resolve_qr(body, request)
@@ -361,6 +370,7 @@ async def list_table(
     flight: Annotated[str, Query(max_length=128)] = "",
     bc11: Annotated[str, Query(max_length=128)] = "",
     status_ceisa: Annotated[str, Query(max_length=128)] = "",
+    oversized: bool = False,
     start: AwareDatetime | None = None,
     end: AwareDatetime | None = None,
     _: None = Depends(require_operator),
@@ -390,7 +400,7 @@ async def list_table(
     items, records, rows = await request.app.state.store.awb_table_page(
         grouped=grouped, page=page, limit=limit, mawb=mawb.strip(), hawb=hawb.strip(),
         clearance=clearance.strip(), start=start, end=end, flight_pairs=flight_pairs, bc11_mawbs=bc11_mawbs,
-        status_ceisa=status_ceisa.strip().upper(),
+        status_ceisa=status_ceisa.strip().upper(), oversized=oversized,
     )
     if bc11_mawbs is not None:
         table = await _dump_table(request, items)
@@ -450,18 +460,22 @@ async def get_awb(
     return out
 
 
-@router.post("/{awb_id}/label-photo")
-async def upload_label_photo(
-    awb_id: int, request: Request, file: UploadFile, _: None = Depends(require_operator)
-) -> dict[str, Any]:
-    target = next((a for a in await request.app.state.awb.all() if a.id == awb_id), None)
-    if target is None:
-        raise HTTPException(404, "AWB not found")
-    if target.label_photo_ref:
-        raise HTTPException(409, "Label photo already exists")
-    data = await file.read(10 * 1024 * 1024 + 1)
-    if len(data) > 10 * 1024 * 1024:
-        raise HTTPException(413, "Image exceeds 10 MiB")
+PHOTO_MAX_BYTES = 10 * 1024 * 1024
+PHOTO_MAX_PIXELS = 24_000_000
+# Phone photos of oversized cargo come straight from 48-50 MP cameras or the gallery;
+# they are accepted larger, then downscaled into capture PNGs (which also drops EXIF/GPS).
+PHONE_PHOTO_MAX_BYTES = 30 * 1024 * 1024
+PHONE_PHOTO_MAX_PIXELS = 64_000_000
+# Stored as capture PNGs (lossless), so keep them well under the 12 MiB sync limit.
+PHONE_PHOTO_MAX_SIDE = 1600
+
+
+async def _read_photo_upload(file: UploadFile, max_bytes: int = PHOTO_MAX_BYTES,
+                             max_pixels: int = PHOTO_MAX_PIXELS) -> tuple[bytes, str]:
+    """Validated JPEG/PNG bytes and their file extension."""
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(413, f"Image exceeds {max_bytes // (1024 * 1024)} MiB")
     if file.content_type == "image/jpeg" and data.startswith(b"\xff\xd8\xff"):
         ext = "jpg"
     elif file.content_type == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -470,8 +484,8 @@ async def upload_label_photo(
         raise HTTPException(422, "Expected a JPEG or PNG image")
     try:
         with Image.open(BytesIO(data)) as header:
-            if header.width * header.height > 24_000_000:
-                raise HTTPException(413, "Image exceeds 24 megapixels")
+            if header.width * header.height > max_pixels:
+                raise HTTPException(413, f"Image exceeds {max_pixels // 1_000_000} megapixels")
             if header.format != ("JPEG" if ext == "jpg" else "PNG"):
                 raise HTTPException(422, "Image format does not match content type")
             header.verify()
@@ -483,6 +497,22 @@ async def upload_label_photo(
         image = None
     if image is None or not image.size:
         raise HTTPException(422, "Invalid image")
+    return data, ext
+
+
+def _phone_capture(data: bytes) -> np.ndarray:
+    """Upright BGRA image of a phone photo, sized like a stored capture (EXIF/GPS dropped)."""
+    image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)  # applies EXIF orientation
+    if image is None or not image.size:
+        raise HTTPException(422, "Invalid image")
+    scale = PHONE_PHOTO_MAX_SIDE / max(image.shape[:2])
+    if scale < 1:
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(image, cv2.COLOR_BGR2BGRA)
+
+
+def _write_photo(request: Request, data: bytes, ext: str) -> tuple[str, Path]:
+    """Store a finalized label photo under label-photos/."""
     prefix = "cas/" if current_warehouse() == "cas" else ""
     ref = f"{prefix}label-photos/{uuid.uuid4().hex}.{ext}"
     root = Path(request.app.state.crop_dir).resolve()
@@ -490,18 +520,42 @@ async def upload_label_photo(
     if not path.parent.resolve().is_relative_to(root):
         raise HTTPException(500, "Invalid storage directory")
     path.parent.mkdir(parents=True, exist_ok=True)
-    created = False
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".label-", delete=False) as output:
+        temp_path = Path(output.name)
+        try:
+            output.write(data)
+            output.flush()
+            os.link(temp_path, path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+    return ref, path
+
+
+async def _enqueue_photo_sync(request: Request, refs: list[str]) -> None:
+    sync = getattr(request.app.state, "photo_sync", None)
+    if sync is None or not sync.enabled:
+        return
+    for ref in refs:
+        try:
+            await asyncio.to_thread(sync.enqueue, current_warehouse(), ref)
+        except Exception:  # noqa: BLE001 — photo is already attached; do not report a failed upload
+            logger.exception("failed to enqueue finalized phone photo")
+
+
+@router.post("/{awb_id}/label-photo")
+async def upload_label_photo(
+    awb_id: int, request: Request, file: UploadFile, _: None = Depends(require_operator)
+) -> dict[str, Any]:
+    target = next((a for a in await request.app.state.awb.all() if a.id == awb_id), None)
+    if target is None:
+        raise HTTPException(404, "AWB not found")
+    if target.label_photo_ref:
+        raise HTTPException(409, "Label photo already exists")
+    data, ext = await _read_photo_upload(file)
+    path = None
     attached = False
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".label-", delete=False) as output:
-            temp_path = Path(output.name)
-            try:
-                output.write(data)
-                output.flush()
-                os.link(temp_path, path)
-                created = True
-            finally:
-                temp_path.unlink(missing_ok=True)
+        ref, path = _write_photo(request, data, ext)
         update = asyncio.create_task(request.app.state.store.attach_label_photo(awb_id, ref))
         try:
             attached = await asyncio.shield(update)
@@ -512,18 +566,110 @@ async def upload_label_photo(
             exists = any(a.id == awb_id for a in await request.app.state.awb.all())
             raise HTTPException(409 if exists else 404, "Label photo already exists" if exists else "AWB not found")
     except BaseException:
-        if created and not attached:
+        if path is not None and not attached:
             path.unlink(missing_ok=True)
         raise
     target.label_photo_ref = ref
-    sync = getattr(request.app.state, "photo_sync", None)
-    if sync is not None and sync.enabled:
-        try:
-            await asyncio.to_thread(sync.enqueue, current_warehouse(), ref)
-        except Exception:  # noqa: BLE001 — photo is already attached; do not report a failed upload
-            logger.exception("failed to enqueue finalized label photo")
+    await _enqueue_photo_sync(request, [ref])
     await live_resources(request.app).bus.publish("awb.updated", {"id": awb_id})
     return await _dump_detail(request, target)
+
+
+PhotoSource = Literal["camera", "gallery"]
+
+
+@router.post("/oversized")
+async def insert_oversized(
+    request: Request,
+    qr_code: Annotated[str, Form(min_length=1, max_length=128)],
+    proof_token: Annotated[str, Form(min_length=1, max_length=4096)],
+    top: UploadFile,
+    side: UploadFile,
+    top_source: Annotated[PhotoSource, Form()],
+    side_source: Annotated[PhotoSource, Form()],
+    _: None = Depends(require_operator),
+) -> dict[str, Any]:
+    """Oversized cargo: a koli captured with two phone photos instead of the X-ray machine.
+
+    The photos are stored like an X-ray capture (top/side PNG on a parcel paired with the
+    koli); the koli never enters the X-ray queue, and a WAITING koli of the same QR leaves it.
+    """
+    from ..dedup.store import OVERSIZED_BATCH_PREFIX, new_batch_id
+    from ..pipeline import _save_capture, _save_original
+
+    try:
+        body = AwbBody(qr_code=qr_code, proof_token=proof_token)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors()[0]["msg"]) from None
+    images = []
+    for upload in (top, side):
+        data, _ = await _read_photo_upload(upload, PHONE_PHOTO_MAX_BYTES, PHONE_PHOTO_MAX_PIXELS)
+        images.append(await asyncio.to_thread(_phone_capture, data))
+    store = request.app.state.store
+    prefix = "cas/" if current_warehouse() == "cas" else ""
+    batch_id = f"{prefix}{OVERSIZED_BATCH_PREFIX}{new_batch_id()}"
+    refs = (f"{batch_id}/seq_1_top.png", f"{batch_id}/seq_1_side.png")
+    root = Path(request.app.state.crop_dir).resolve()
+    paths = [root / ref for ref in refs]
+    if any(not path.parent.resolve().is_relative_to(root) for path in paths):
+        raise HTTPException(500, "Invalid storage directory")
+    written: list[Path] = []
+    owned = []
+    saved = None
+    async with request.app.state.awb.qr_locks[current_warehouse()]:
+        claims = _verify_proof(request, body)
+        match = await _find_qr_match(body, request, claims["mawb"])
+        if match is not None and match.parcel_id is not None:
+            parcel = await store.get(match.parcel_id)
+            if parcel is not None and parcel.oversized_cargo:
+                return {**await _dump_detail(request, match), "existing": True}
+        if match is not None and match.status != "WAITING":
+            raise HTTPException(409, "Koli ini sudah diproses X-ray atau sedang rescan; tidak bisa ditandai oversized cargo.")
+        try:
+            # Same lifecycle as an X-ray capture: pending PNG, database record, then the final PNG.
+            for path, image in zip(paths, images, strict=True):
+                owned.append(await asyncio.to_thread(_save_original, path, image))
+                written.append(path)
+            task = asyncio.create_task(store.save_oversized_capture(
+                match.id if match else None, awb_number=claims["mawb"], hawb_number=body.hawb_number,
+                part=body.part, total=body.total, batch_id=batch_id, crop_refs=refs,
+                sources=(top_source, side_source), by=claims["sub"],
+            ))
+            try:
+                saved = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                saved = await task
+                raise
+            if saved is None:
+                raise HTTPException(409, "Status koli sudah berubah. Pindai ulang label.")
+        except BaseException:
+            if saved is None:
+                for path in written:
+                    path.unlink(missing_ok=True)
+            raise
+    awb, parcel = saved
+    finalized = []
+    for path, image, view, ref, token in zip(paths, images, ("top", "side"), refs, owned, strict=True):
+        try:
+            await asyncio.to_thread(_save_capture, path, image, view, awb, owned=token)
+            finalized.append(ref)
+        except Exception:  # noqa: BLE001 — the pending original stays; photo sync recovery finalizes it
+            logger.exception("failed finalizing oversized cargo photo %s", view)
+    sync = getattr(request.app.state, "photo_sync", None)
+    if sync is not None and sync.enabled:
+        for ref in finalized:
+            try:
+                await asyncio.to_thread(sync.enqueue, current_warehouse(), ref, True)
+            except Exception:  # noqa: BLE001 — capture is already committed
+                logger.exception("failed to enqueue oversized cargo photo")
+    bus = live_resources(request.app).bus
+    if match is None:
+        await bus.publish("awb.inserted", {"awb": _dump(awb)})
+    else:
+        await bus.publish("awb.waiting_changed", {"id": awb.id})
+        await bus.publish("awb.updated", {"id": awb.id})
+    logger.info("oversized cargo saved: %s (id=%d, parcel=%d, from_queue=%s)", awb.awb_number, awb.id, parcel.id, match is not None)
+    return {**_dump_with_parcel(awb, parcel), "existing": match is not None}
 
 
 @router.get("/{awb_id}/manifest")
