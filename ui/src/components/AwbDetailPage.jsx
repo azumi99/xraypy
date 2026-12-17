@@ -288,7 +288,7 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
           const status = item.status === "PAIRED" ? "COMPLETE" : item.status;
           const photos = capturePhotos(item, parcel);
           const views = photos.oversized
-            ? [["Foto fisik 1", photos.top, "foto fisik 1"], ["Foto fisik 2", photos.side, "foto fisik 2"]]
+            ? [["Foto atas", photos.top, "foto atas barang"], ["Foto samping", photos.side, "foto samping barang"]]
             : [["Tampak Atas", photos.top, "X-ray tampak atas"], ["Tampak Samping", photos.side, "X-ray tampak samping"]];
           const rescan = rescanFromAwb(item);
           const rescanBadge = rescan && RESCAN_STATUSES[rescan.status];
