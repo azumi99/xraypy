@@ -173,3 +173,17 @@ async def test_processed_koli_cannot_become_oversized(app, store, monkeypatch, s
     assert response.status_code == 409
     save.assert_not_called()
     assert not _stored_files(app)
+
+
+def test_large_phone_capture_is_finalized_under_obs_size_target(tmp_path):
+    from app.photo_sync import is_final_png
+    from app.pipeline import OVERSIZED_PHOTO_MAX_BYTES, _save_capture, phone_footer_scale
+
+    image = np.random.default_rng(7).integers(0, 256, (1200, 1600, 4), dtype=np.uint8)
+    image[:, :, 3] = 255
+    path = tmp_path / "oversized-top.png"
+    _save_capture(path, image, "top", footer_scale=phone_footer_scale(image), compress_oversized=True)
+    data = path.read_bytes()
+    assert len(data) <= OVERSIZED_PHOTO_MAX_BYTES
+    assert is_final_png(data)
+    assert cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) is not None

@@ -10,6 +10,7 @@ REVIEW row or an error event.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import os
 import tempfile
@@ -128,8 +129,29 @@ def phone_footer_scale(bgra: np.ndarray) -> float:
     return max(1.0, min(bgra.shape[:2]) / FOOTER_REFERENCE_SIDE)
 
 
+# Keep the PNG container used by photo sync and its finalization marker.
+OVERSIZED_PHOTO_MAX_BYTES = 500_000
+
+
+def _encode_oversized_photo(bgra: np.ndarray) -> bytes:
+    # Leave room for the final PNG marker and retain full color when it fits.
+    limit = OVERSIZED_PHOTO_MAX_BYTES - 32
+    original = encode_png(bgra)
+    if len(original) <= limit:
+        return original
+    image = Image.fromarray(cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB))
+    while True:
+        palette = image.quantize(colors=256)
+        with io.BytesIO() as buffer:
+            palette.save(buffer, format="PNG", optimize=True)
+            if buffer.tell() <= limit:
+                return buffer.getvalue()
+        size = tuple(max(1, int(side * 0.85)) for side in image.size)
+        image = image.resize(size, Image.Resampling.LANCZOS)
+
+
 def _save_capture(path: Path, bgra: np.ndarray, view: str, awb=None, *, captured_at=None, owned=None, dir_fd=None,
-                  footer_scale: float = 1.0) -> None:
+                  footer_scale: float = 1.0, compress_oversized: bool = False) -> None:
     def field(name):
         value = getattr(awb, name, None)
         return str(value).strip() if value is not None and str(value).strip() else "-"
@@ -161,7 +183,8 @@ def _save_capture(path: Path, bgra: np.ndarray, view: str, awb=None, *, captured
         draw.text((padding, padding + i * line_height), text, font=font, fill="#f2f6fa", anchor="lt")
     output = np.concatenate((bgra, cv2.cvtColor(np.asarray(footer_image), cv2.COLOR_RGBA2BGRA)))
     from .photo_sync import mark_final_png
-    _write_capture(path, mark_final_png(encode_png(output)), owned=owned, dir_fd=dir_fd)
+    encoded = _encode_oversized_photo(output) if compress_oversized else encode_png(output)
+    _write_capture(path, mark_final_png(encoded), owned=owned, dir_fd=dir_fd)
 
 
 STATUS_COLORS = {

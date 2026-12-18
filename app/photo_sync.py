@@ -249,7 +249,7 @@ class PhotoSync:
                 raise ValueError("invalid pending image")
             oversized = any(part.startswith(OVERSIZED_BATCH_PREFIX) for part in parts[:-1])
             _save_capture(Path(parts[-1]), image, view, awb, owned=(info.st_dev, info.st_ino), dir_fd=directory,
-                          footer_scale=phone_footer_scale(image) if oversized else 1.0)
+                          footer_scale=phone_footer_scale(image) if oversized else 1.0, compress_oversized=oversized)
         finally:
             os.close(directory)
 

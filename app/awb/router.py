@@ -670,7 +670,7 @@ async def insert_oversized(
     for path, image, view, ref, token in zip(paths, images, ("top", "side"), refs, owned, strict=True):
         try:
             await asyncio.to_thread(_save_capture, path, image, view, awb, owned=token,
-                                    footer_scale=phone_footer_scale(image))
+                                    footer_scale=phone_footer_scale(image), compress_oversized=True)
             finalized.append(ref)
         except Exception:  # noqa: BLE001 — the pending original stays; photo sync recovery finalizes it
             logger.exception("failed finalizing oversized cargo photo %s", view)
