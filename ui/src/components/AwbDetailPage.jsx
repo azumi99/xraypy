@@ -45,12 +45,13 @@ function PhotoImage({ reference, alt, zoomable = false, compact = false }) {
   const src = sources[sourceIndex];
 
   if (!src) return <div className="awb-scan-empty" role="status">Foto tidak dapat dimuat</div>;
-  const image = <img src={src} alt={alt} onError={() => setSourceIndex((index) => index + 1)} />;
+  const image = <img src={src} alt={alt} loading="lazy" decoding="async"
+    onError={() => setSourceIndex((index) => index + 1)} />;
   if (zoomable) return <>
     <button type="button" className={compact ? "awb-archive-photo" : "awb-scan-image awb-scan-preview-trigger"} aria-haspopup="dialog"
       aria-label={`Buka preview ${alt}`} onClick={() => setPreviewOpen(true)}>
       {compact ? <>
-        <img src={src} alt="" loading="lazy"
+        <img src={src} alt="" loading="lazy" decoding="async"
           onError={() => setSourceIndex((index) => index + 1)} />
         <span>{alt}</span>
       </> : image}
