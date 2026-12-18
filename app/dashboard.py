@@ -174,7 +174,8 @@ def _iso(moment: datetime | None) -> str | None:
     return moment.astimezone(UTC).isoformat() if moment else None
 
 
-def summarize(items, batches, quantities, *, period: str, now: datetime, clearance=None) -> dict[str, Any]:
+def summarize(items, batches, quantities, *, period: str, now: datetime, clearance=None,
+              oversized_parcel_ids=frozenset()) -> dict[str, Any]:
     """``clearance`` maps a stripped (MAWB, HAWB) pair to its clearance types."""
     clearance = clearance or {}
     days = PERIODS[period]
@@ -210,6 +211,8 @@ def summarize(items, batches, quantities, *, period: str, now: datetime, clearan
             trend[day][item.status] += 1
         if day in trend and item.status == "PAIRED":
             trend[day][ceisa_bucket(item)] += 1
+            if item.parcel_id in oversized_parcel_ids:
+                trend[day]["oversized"] += 1
     for batch, day in batch_days:
         if day in trend:
             trend[day]["xray"] += batch["photo_count"]
@@ -259,6 +262,7 @@ def summarize(items, batches, quantities, *, period: str, now: datetime, clearan
         "funnel": {
             "awb": len(current),
             "paired": paired,
+            "oversized": sum(item.status == "PAIRED" and item.parcel_id in oversized_parcel_ids for item in current),
             "ceisa_done": stages["done"],
             "ceisa_done_submitted": ceisa_statuses["SUBMITED"] + ceisa_statuses["SUBMITTED"],
             "ceisa_done_matched": stages["done"] - ceisa_statuses["SUBMITED"] - ceisa_statuses["SUBMITTED"],
@@ -267,6 +271,7 @@ def summarize(items, batches, quantities, *, period: str, now: datetime, clearan
             "ceisa_failed": stages["failed"],
         },
         "trend": [{"date": day.isoformat(), "waiting": values["WAITING"], "paired": values["PAIRED"],
+                   "oversized": values["oversized"],
                    **{f"paired_{bucket}": values[bucket] for bucket in CEISA_BUCKETS},
                    "xray": values["xray"], "batches": values["batches"]} for day, values in trend.items()],
         "activity": [{**event, "at": _iso(event["at"])} for event in activity[:ACTIVITY_LIMIT]],
@@ -338,7 +343,8 @@ async def dashboard_summary(
     for row in await store.clearance_types_by_hawb(hawbs) if hawbs else []:
         key = ((row["mawb"] or "").strip(), (row["hawb"] or "").strip())
         clearance.setdefault(key, set()).add(row["clearance_type"])
-    summary = summarize(items, batches, quantities, period=period, now=now, clearance=clearance)
+    summary = summarize(items, batches, quantities, period=period, now=now, clearance=clearance,
+                        oversized_parcel_ids=await store.oversized_parcel_ids())
     summary["warehouse"] = warehouse
     summary["machines"] = await _machines(request, warehouse, items)
     return JSONResponse(summary, headers={"Cache-Control": "no-store"})

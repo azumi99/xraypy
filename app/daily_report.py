@@ -83,29 +83,32 @@ def summarize(groups, captures, assignments):
         except ValueError:
             flight_date = None
         known_manifest = bool(raw_date)
-        awb_scan = pieces_scan = pieces_total = pieces_unscanned = matched = 0
+        awb_scan = awb_unscanned = pieces_scan = pieces_total = pieces_unscanned = matched = 0
         complete_quantities = True
         first = last = None
         submitted = failed = 0
         latest_response = None
         for pair, expected in manifest.items():
-            scanned = by_pair[key, pair]
-            awb_scan += bool(scanned)
-            matched += any((item["status_ceisa"] or "").strip().lower() == "matched" for item in scanned)
-            scanned_parts = {
-                ("part", item["part"]) if item["part"] is not None else ("parcel", item["parcel_id"])
-                for item in scanned
+            records = by_pair[key, pair]
+            by_piece = {
+                ("part", item["part"]) if item["part"] is not None else ("parcel", item["parcel_id"]): item
+                for item in sorted(records, key=lambda item: item["parcel_id"])
             }
-            pieces_scan += len(scanned_parts)
+            oversized = sum(bool(dict(item).get("oversized_cargo")) for item in by_piece.values())
+            scanned = len(by_piece) - oversized
+            awb_scan += bool(scanned)
+            awb_unscanned += bool(oversized)
+            pieces_scan += scanned
+            pieces_unscanned += oversized
             if expected is None:
                 complete_quantities = False
             else:
                 pieces_total += expected
-                pieces_unscanned += max(0, expected - len(scanned_parts))
-            for item in scanned:
-                status = (item["status_ceisa"] or "").strip().upper()
-                submitted += status in ("SUBMITED", "SUBMITTED")
-                failed += status == "FAILED"
+            statuses = [(item["status_ceisa"] or "").strip().upper() for item in by_piece.values()]
+            matched += "MATCHED" in statuses
+            submitted += sum(status in ("MATCHED", "SUBMITED", "SUBMITTED") for status in statuses)
+            failed += statuses.count("FAILED")
+            for item in records:
                 response = dict(item).get("ceisa_response")
                 if response:
                     summary, response_at = ceisa_response.latest(response)
@@ -125,14 +128,15 @@ def summarize(groups, captures, assignments):
         rows.append({
             "date": flight_date, "flight": flight or ("Manifest belum tersedia" if not known_manifest else ""), "bc11": bc11,
             "awb_total": len(manifest) if known_manifest else None, "awb_scan": awb_scan,
-            "awb_unscanned": len(manifest) - awb_scan if known_manifest else None,
+            "awb_unscanned": awb_unscanned,
             "pieces_total": pieces_total if complete_quantities else None,
-            "pieces_unscanned": pieces_unscanned if complete_quantities else None,
+            "pieces_unscanned": pieces_unscanned,
             "pieces_scan": pieces_scan, "ceisa_matched": matched, "started": first, "ended": last,
             "ceisa_submitted": submitted, "ceisa_failed": failed,
             "ceisa_response": latest_response[1] if latest_response else None,
             "ceisa_response_at": latest_response[2] if latest_response else None,
-            "duration": int((last - first).total_seconds()) if first is not None else None, "notes": "",
+            "duration": int((last - first).total_seconds()) if first is not None else None,
+            "notes": "Oversized" if pieces_unscanned else "",
         })
     return rows
 

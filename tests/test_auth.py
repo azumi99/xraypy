@@ -897,12 +897,12 @@ def test_daily_report_and_export_use_authenticated_warehouse(client, monkeypatch
     response = client.get(report_path + "&warehouse=bgd")
     assert response.status_code == 200
     row, = response.json()["items"]
-    assert row["awb_unscanned"] == 1 and row["date"] == "2026-11-30"
+    assert row["awb_unscanned"] == 0 and row["date"] == "2026-11-30"
     exported = client.get("/api/daily-report/export?capture_date=2026-12-01")
     assert exported.status_code == 200
     with BytesIO(exported.content) as content:
         workbook = load_workbook(content, read_only=True)
-        assert workbook.active["J6"].value == 5
+        assert workbook.active["J6"].value == 0
         workbook.close()
 
     period = {"capture_from": "2026-12-01", "capture_to": "2026-12-02"}

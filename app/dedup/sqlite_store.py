@@ -1573,12 +1573,20 @@ class SqliteStore(IdentityStore):
                 row = conn.execute(sql, params).fetchone()
                 return _map_awb_row(row) if row is not None else None
 
+    async def oversized_parcel_ids(self) -> set[int]:
+        def lookup():
+            with self._lock:
+                rows = self._connect().execute("SELECT id FROM parcel_identity WHERE oversized_cargo = 1")
+                return {row["id"] for row in rows}
+
+        return await asyncio.to_thread(lookup)
+
     async def daily_xray_captures(self, start, end):
         def lookup():
             with self._lock:
                 return self._connect().execute(
                     """SELECT a.awb_number AS mawb, a.hawb_number AS hawb, a.part, a.status_ceisa, a.ceisa_response,
-                              p.id AS parcel_id, p.created_at
+                              p.id AS parcel_id, p.created_at, p.oversized_cargo
                        FROM parcel_identity p JOIN awb a ON a.parcel_id=p.id
                        WHERE p.created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
                          AND julianday(p.created_at) >= julianday(?) AND julianday(p.created_at) < julianday(?)

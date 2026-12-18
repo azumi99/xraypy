@@ -98,22 +98,22 @@ function ActionStrip({ actions, onOpen, now }) {
   </section>;
 }
 
-// Two bars per day, centred on the date: all complete koli, and the same koli stacked by CEISA status.
 const TREND_SERIES = [
   ["paired", "Complete", "#22a65a", "complete"],
   ["paired_submitted", "Submited", "#b577d1", "ceisa"],
   ["paired_matched", "Matched", "#579be5", "ceisa"],
   ["paired_failed", "Failed", "#e0707a", "ceisa"],
   ["paired_queued", "Belum respons", "#8796a5", "ceisa"],
+  ["oversized", "Oversized", "#d99a24", "oversized"],
 ];
 
 function TrendPanel({ trend }) {
   const rows = trend.map((row) => ({ ...row, label: formatDay(row.date) }));
-  return <Panel eyebrow="TREN" title="Koli complete per hari"
+  return <Panel eyebrow="TREN" title="Koli complete dan oversized per hari"
     aside={<div className="dashboard-chart-legend">
       {TREND_SERIES.map(([key, name, color]) => <span key={key}><i style={{ background: color }} />{name}</span>)}
     </div>}>
-    <div className="dashboard-bar-chart" role="img" aria-label="Grafik koli complete dan status CEISA per hari">
+    <div className="dashboard-bar-chart" role="img" aria-label="Grafik koli complete, oversized, dan status CEISA per hari">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={rows} margin={{ top: 12, right: 4, left: -24, bottom: 0 }} barGap={3} barCategoryGap="30%">
           <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 3" />
@@ -202,6 +202,7 @@ function Funnel({ funnel, onOpen }) {
     <ol className="dashboard-funnel">
       <FunnelRow label="Koli masuk" value={funnel.awb} total={total} />
       <FunnelRow label="Koli complete" value={funnel.paired} total={total} />
+      <FunnelRow label="Oversized" value={funnel.oversized ?? 0} total={total} sub />
       <FunnelRow label="CEISA selesai" value={funnel.ceisa_done} total={total}
         note={`${formatNumber(funnel.ceisa_done_submitted)} submited · ${formatNumber(funnel.ceisa_done_matched)} matched`} />
       <FunnelRow label="Belum submit" value={funnel.ceisa_waiting_submit} total={total} tone="warning" sub

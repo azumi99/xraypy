@@ -32,8 +32,8 @@ async def test_daily_report_reconciles_captures_and_exports_typed_values(store, 
     ])
     report_date = date(2026, 12, 1)
     row, = summarize(groups, captures, {("M1", "H1"): ("20261201", "=TEST", "000123")})
-    assert (row["awb_total"], row["awb_scan"], row["awb_unscanned"]) == (2, 1, 1)
-    assert (row["pieces_total"], row["pieces_scan"], row["pieces_unscanned"]) == (5, 1, 4)
+    assert (row["awb_total"], row["awb_scan"], row["awb_unscanned"]) == (2, 1, 0)
+    assert (row["pieces_total"], row["pieces_scan"], row["pieces_unscanned"]) == (5, 1, 0)
     assert row["ceisa_matched"] == 0 and row["duration"] == 0
     assert row["started"].utcoffset() == timedelta(hours=7)
 
@@ -53,7 +53,7 @@ def test_capture_without_manifest_preserves_scan_counts():
         "status_ceisa": "matched", "created_at": datetime(2026, 12, 1, tzinfo=UTC),
     }], {})
     assert row["awb_scan"] == row["pieces_scan"] == row["ceisa_matched"] == 1
-    assert row["date"] is None and row["awb_total"] is None and row["pieces_unscanned"] is None
+    assert row["date"] is None and row["awb_total"] is None and row["pieces_unscanned"] == 0
 
 
 def test_daily_report_counts_ceisa_and_selects_latest_response():
@@ -63,9 +63,26 @@ def test_daily_report_counts_ceisa_and_selects_latest_response():
          "ceisa_response": '{"timestamp":"2026-12-01 09:00:00","message":"Berhasil"}'},
         {**capture, "part": 2, "parcel_id": 2, "status_ceisa": "FAILED",
          "ceisa_response": '{"timestamp":"2026-12-01 08:00:00","message":"Gagal"}'},
+        {**capture, "part": 3, "parcel_id": 3, "status_ceisa": "MATCHED", "oversized_cargo": True},
+        {**capture, "part": 4, "parcel_id": 4, "status_ceisa": "FAILED", "oversized_cargo": True},
+        {**capture, "part": 4, "parcel_id": 5, "status_ceisa": "SUBMITTED", "oversized_cargo": True},
     ], {})
-    assert (row["ceisa_submitted"], row["ceisa_failed"]) == (1, 1)
+    assert (row["ceisa_submitted"], row["ceisa_failed"]) == (3, 1)
+    assert (row["awb_scan"], row["awb_unscanned"]) == (1, 1)
+    assert (row["pieces_scan"], row["pieces_unscanned"], row["notes"]) == (2, 2, "Oversized")
     assert (row["ceisa_response"], row["ceisa_response_at"]) == ("Berhasil", "2026-12-01 09:00:00")
+
+
+def test_daily_report_uses_photo_times_for_oversized_only():
+    start = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
+    end = start + timedelta(minutes=3)
+    capture = {"mawb": "M1", "hawb": "H1", "status_ceisa": "MATCHED", "oversized_cargo": True}
+    row, = summarize(manifest_groups([]), [
+        {**capture, "part": 1, "parcel_id": 1, "created_at": start},
+        {**capture, "part": 2, "parcel_id": 2, "created_at": end},
+    ], {})
+    assert (row["started"], row["ended"], row["duration"]) == (start, end, 180)
+    assert (row["pieces_scan"], row["pieces_unscanned"]) == (0, 2)
 
 
 async def test_daily_report_filters_by_flight_date_range_and_labels_the_export(monkeypatch):

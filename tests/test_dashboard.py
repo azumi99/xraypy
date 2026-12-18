@@ -20,8 +20,8 @@ from app.warehouse import warehouse_context
 NOW = datetime(2026, 12, 16, 5, 0, tzinfo=UTC)  # 12:00 WIB
 
 
-def awb(id, mawb, hawb, status="PAIRED", days_ago=0, ceisa="queued", response=None):
-    return AwbRecord(id=id, awb_number=mawb, batch_id=None, status=status, parcel_id=None,
+def awb(id, mawb, hawb, status="PAIRED", days_ago=0, ceisa="queued", response=None, parcel_id=None):
+    return AwbRecord(id=id, awb_number=mawb, batch_id=None, status=status, parcel_id=parcel_id,
                      created_at=NOW - timedelta(days=days_ago), hawb_number=hawb,
                      status_ceisa=ceisa, ceisa_response=response)
 
@@ -52,7 +52,7 @@ def test_summary_splits_period_kpis_from_current_backlog():
     items = [
         awb(1, "M1", "H1"),
         awb(2, "M1", "H2", "WAITING", ceisa="matched"),
-        awb(3, "M2", "H3", ceisa="SUBMITED"),
+        awb(3, "M2", "H3", ceisa="SUBMITED", parcel_id=30),
         awb(4, "M3", "H4", "RESCAN", days_ago=1, ceisa="FAILED", response=failure),
         awb(5, "M4", "H5", "REWAITING", days_ago=3),
         awb(6, "M5", "H6", "CANCELLED"),
@@ -60,7 +60,7 @@ def test_summary_splits_period_kpis_from_current_backlog():
     batches = photo_batches(["cas/20261216-010000-a/seq_1_top.png", "cas/20261215-010000-b/seq_1_top.png",
                              "cas/20261215-010000-b/seq_1_side.png"])
     quantities = {("M1", "H1"): 1, ("M1", "H2"): 1, ("M2", "H3"): 1}
-    summary = summarize(items, batches, quantities, period="today", now=NOW)
+    summary = summarize(items, batches, quantities, period="today", now=NOW, oversized_parcel_ids={30})
 
     assert summary["range"] == {"from": "2026-12-16", "to": "2026-12-16"}
     kpi = summary["kpi"]
@@ -72,12 +72,12 @@ def test_summary_splits_period_kpis_from_current_backlog():
     assert (actions["ceisa_failed"], actions["rescan"], actions["rewaiting"]) == (1, 1, 1)
     assert actions["ceisa_failed_last_at"] == "2026-12-16T03:12:00+00:00"  # 10:12 WIB
     assert (actions["incomplete_mawb"], actions["unavailable_mawb"]) == (1, 0)
-    assert summary["funnel"] == {"awb": 3, "paired": 2, "ceisa_done": 2, "ceisa_done_submitted": 1,
+    assert summary["funnel"] == {"awb": 3, "paired": 2, "oversized": 1, "ceisa_done": 2, "ceisa_done_submitted": 1,
                                  "ceisa_done_matched": 1, "ceisa_waiting_submit": 0, "ceisa_queued": 1,
                                  "ceisa_failed": 0}
     assert len(summary["trend"]) == 7 and summary["trend"][-1] == {
         "date": "2026-12-16", "waiting": 1, "paired": 2, "paired_queued": 1, "paired_matched": 0,
-        "paired_submitted": 1, "paired_failed": 0, "xray": 1, "batches": 1,
+        "paired_submitted": 1, "paired_failed": 0, "oversized": 1, "xray": 1, "batches": 1,
     }
     kinds = [event["kind"] for event in summary["activity"]]
     assert "ceisa_failed" in kinds and "batch" in kinds
