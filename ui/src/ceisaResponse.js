@@ -1,3 +1,5 @@
+import { parseWibDateTime } from "./tableDates.js";
+
 function parseCeisaResponse(response) {
   if (response && typeof response === "object") return response;
   try {
@@ -74,4 +76,15 @@ export function ceisaResponseTimestamp(item) {
   if (step) return step.time;
   const timestamp = parseCeisaResponse(item.ceisa_response)?.timestamp;
   return typeof timestamp === "string" ? timestamp.trim() : "";
+}
+
+export function ceisaTiming(item) {
+  const payload = parseCeisaResponse(item.ceisa_response);
+  const entries = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [payload];
+  const history = entries.map((entry) => parseWibDateTime(entry?.waktu)).filter((time) => time !== null);
+  const timestamp = parseWibDateTime(payload?.timestamp);
+  return {
+    sent: history.length ? Math.min(...history) : timestamp,
+    latest: history.length ? Math.max(...history, timestamp ?? -Infinity) : timestamp,
+  };
 }

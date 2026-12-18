@@ -1,5 +1,6 @@
-import { formatTableDateTime } from "../tableDates";
+import { formatTableDateTime, parseWibDateTime } from "../tableDates";
 import { captureTimestamp } from "../capturePhotos";
+import { ceisaTiming } from "../ceisaResponse";
 import TableFilterForm from "./TableFilterForm";
 import TableFilterSection from "./TableFilterSection";
 import TableActionButton from "./TableActionButton";
@@ -34,7 +35,10 @@ function groupByHawb(items) {
   for (const item of items) {
     const hawb = item.hawb_number?.trim();
     const key = hawb ? `hawb:${hawb}` : `awb:${item.id}`;
-    if (!groups.has(key)) groups.set(key, { key, hawb, shipments: new Map(), firstCapture: null, capture: null });
+    if (!groups.has(key)) groups.set(key, {
+      key, hawb, shipments: new Map(), firstCapture: null, capture: null, firstCeisa: null, lastCeisa: null,
+      firstLabelScan: null, lastLabelScan: null, latestCeisaResponse: null,
+    });
     const group = groups.get(key);
     const mawb = item.awb_number?.trim();
     if (!group.shipments.has(mawb)) group.shipments.set(mawb, { id: item.id, total: null, parts: new Set(), records: [] });
@@ -49,18 +53,23 @@ function groupByHawb(items) {
       group.firstCapture = Math.min(group.firstCapture ?? captured, captured);
       group.capture = Math.max(group.capture ?? captured, captured);
     }
+    const labelScan = parseWibDateTime(item.timecreated);
+    if (labelScan !== null) {
+      group.firstLabelScan = Math.min(group.firstLabelScan ?? labelScan, labelScan);
+      group.lastLabelScan = Math.max(group.lastLabelScan ?? labelScan, labelScan);
+    }
+    const { sent, latest } = ceisaTiming(item);
+    if (latest !== null) group.latestCeisaResponse = Math.max(group.latestCeisaResponse ?? latest, latest);
+    if (sent !== null) {
+      group.firstCeisa = Math.min(group.firstCeisa ?? sent, sent);
+      group.lastCeisa = Math.max(group.lastCeisa ?? sent, sent);
+    }
   }
   return [...groups.values()];
 }
 
 function manifestCreatedAt(manifest) {
-  const value = manifest?.data?.created_at;
-  if (manifest?.status !== "found" || typeof value !== "string") return null;
-  const datetime = value.trim().replace(" ", "T");
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(datetime)) return null;
-  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(datetime);
-  const timestamp = Date.parse(hasOffset ? datetime : `${datetime}+07:00`);
-  return Number.isFinite(timestamp) ? timestamp : null;
+  return manifest?.status === "found" ? parseWibDateTime(manifest.data?.created_at) : null;
 }
 
 async function loadManifest(id, signal) {
@@ -187,12 +196,17 @@ export default function MatrixTab({ onEvent, connected }) {
           const manifestTime = manifestCreatedAt(results[shipment.id]);
           return orderedPieces(shipment).map((item) => {
             const captured = captureTimestamp(item);
+            const { sent, latest } = ceisaTiming(item);
+            const labelScan = parseWibDateTime(item.timecreated);
             return {
               mawb: mawb || "",
               hawb: hawb || "",
               pieces: item.part ?? null,
               manifest_at: manifestTime === null ? "" : formatTableDateTime(manifestTime),
+              label_scanned_at: labelScan === null ? "" : formatTableDateTime(labelScan),
               xray_at: Number.isFinite(captured) ? formatTableDateTime(captured) : "",
+              ceisa_at: sent === null ? "" : formatTableDateTime(sent),
+              ceisa_response_at: latest === null ? "" : formatTableDateTime(latest),
             };
           });
         }));
@@ -265,27 +279,35 @@ export default function MatrixTab({ onEvent, connected }) {
           }}>Export</TableActionButton>
         </div>
         <div className="awb-table-scroll" tabIndex={0} role="region" aria-label="Tabel Matrix, dapat digeser horizontal">
-          <table className="awb-data-table w-full">
+          <table className="awb-data-table w-full whitespace-nowrap">
             <thead><tr>{grouped && <th scope="col" aria-label="Buka atau tutup rincian" className="w-12" />}<th scope="col">MAWB</th><th scope="col">HAWB</th><th scope="col">Pieces</th>
-              <th scope="col">Waktu dibuat di manifest (WIB)</th><th scope="col">Waktu foto X-ray terakhir (WIB)</th>
-              <th scope="col">Waktu kirim CEISA (WIB)</th></tr></thead>
+              <th scope="col">Waktu dibuat di manifest (WIB)</th><th scope="col">Waktu scan label (WIB)</th>
+              <th scope="col">Waktu foto X-ray terakhir (WIB)</th>
+              <th scope="col">Waktu kirim CEISA (WIB)</th><th scope="col">Waktu respons CEISA terakhir (WIB)</th></tr></thead>
             <tbody>
-              {!visible.length && <tr><td colSpan={grouped ? 7 : 6} className="muted text-center !py-8">
+              {!visible.length && <tr><td colSpan={grouped ? 9 : 8} className="muted text-center !py-8">
                 {error ? "Data tidak tersedia." : items === null ? "Memuat data…" : "Tidak ada AWB yang cocok."}
               </td></tr>}
               {!grouped && visible.map(({ item, hawb, mawb, shipment }) => {
                 const manifest = manifests[shipment.id];
                 const { quantities, manifestTime } = shipmentSummary([[mawb, shipment]], manifests);
                 const captured = captureTimestamp(item);
+                const { sent, latest } = ceisaTiming(item);
+                const labelScan = parseWibDateTime(item.timecreated);
                 return <tr key={item.id}>
                   <td>{mawb || "—"}</td><td>{hawb || "—"}</td>
                   <td>Part {item.part ?? "—"} / {quantities[0] ?? "—"}</td>
                   <td>{manifestTime === null && hawb && mawb && !manifest ? "Memuat…" : formatTimeRange(manifestTime, manifestTime, false)}</td>
+                  <td>{formatTimeRange(labelScan, labelScan, false)}</td>
                   <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
-                  <td>—</td>
+                  <td>{formatTimeRange(sent, sent, false)}</td>
+                  <td>{formatTimeRange(latest, latest, false)}</td>
                 </tr>;
               })}
-              {grouped && visible.map(({ key, hawb, shipments, firstCapture, capture }) => {
+              {grouped && visible.map(({
+                key, hawb, shipments, firstCapture, capture, firstCeisa, lastCeisa,
+                firstLabelScan, lastLabelScan, latestCeisaResponse,
+              }) => {
                 const entries = [...shipments];
                 const { results, quantities, pieces, firstManifestTime, manifestTime } = shipmentSummary(entries, manifests);
                 const pending = hawb && entries.some(([mawb], index) => mawb && !results[index]);
@@ -299,8 +321,10 @@ export default function MatrixTab({ onEvent, connected }) {
                     <td>{hawb || "—"}</td>
                     <td>{pieces ?? "—"}</td>
                     <td>{manifestTime === null && pending ? "Memuat…" : formatTimeRange(firstManifestTime, manifestTime, isExpanded)}</td>
+                    <td>{formatTimeRange(firstLabelScan, lastLabelScan, isExpanded)}</td>
                     <td>{formatTimeRange(firstCapture, capture, isExpanded)}</td>
-                    <td>—</td>
+                    <td>{formatTimeRange(firstCeisa, lastCeisa, isExpanded)}</td>
+                    <td>{formatTimeRange(latestCeisaResponse, latestCeisaResponse, false)}</td>
                   </tr>
                   {isExpanded && entries.flatMap(([mawb, shipment], index) => {
                     const manifestTime = manifestCreatedAt(results[index]);
@@ -309,18 +333,22 @@ export default function MatrixTab({ onEvent, connected }) {
                     return [
                       ...records.map((item) => {
                         const captured = captureTimestamp(item);
+                        const { sent, latest } = ceisaTiming(item);
+                        const labelScan = parseWibDateTime(item.timecreated);
                         return <tr key={item.id} className="bg-[var(--bg)]">
                           <td></td>
                           <td className="muted">{mawb || "—"}</td>
                           <td className="muted">{hawb || "—"}</td>
                           <td>Part {item.part ?? "—"} / {quantities[index] ?? "—"}</td>
                           <td>{manifestTime === null ? "—" : formatTableDateTime(manifestTime)}</td>
+                          <td>{formatTimeRange(labelScan, labelScan, false)}</td>
                           <td>{Number.isFinite(captured) ? formatTableDateTime(captured) : "—"}</td>
-                          <td>—</td>
+                          <td>{formatTimeRange(sent, sent, false)}</td>
+                          <td>{formatTimeRange(latest, latest, false)}</td>
                         </tr>;
                       }),
                       missing > 0 && <tr key={`missing-${shipment.id}`} className="bg-[var(--bg)]">
-                        <td colSpan={7} className="muted">{missing} part belum tercatat untuk MAWB {mawb || "—"}.</td>
+                        <td colSpan={9} className="muted">{missing} part belum tercatat untuk MAWB {mawb || "—"}.</td>
                       </tr>,
                     ];
                   })}

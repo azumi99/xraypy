@@ -306,7 +306,8 @@ async def list_waiting(
 MatrixText = Annotated[str, Field(max_length=1024)]
 MATRIX_EXPORT_COLUMNS = (
     "MAWB", "HAWB", "Pieces", "Waktu dibuat di manifest (WIB)",
-    "Waktu foto X-ray terakhir (WIB)", "Waktu kirim CEISA (WIB)",
+    "Waktu scan label (WIB)", "Waktu foto X-ray terakhir (WIB)",
+    "Waktu kirim CEISA (WIB)", "Waktu respons CEISA terakhir (WIB)",
 )
 
 
@@ -315,7 +316,10 @@ class MatrixExportRow(BaseModel):
     hawb: MatrixText
     pieces: int | None
     manifest_at: MatrixText
+    label_scanned_at: MatrixText = ""
     xray_at: MatrixText
+    ceisa_at: MatrixText = ""
+    ceisa_response_at: MatrixText = ""
 
 
 class MatrixExportBody(BaseModel):
@@ -326,7 +330,8 @@ class MatrixExportBody(BaseModel):
 @router.post("/matrix/export")
 def export_matrix(body: MatrixExportBody, _: None = Depends(require_operator)) -> Response:
     rows = [MATRIX_EXPORT_COLUMNS, *(
-        (row.mawb, row.hawb, row.pieces, row.manifest_at, row.xray_at, "") for row in body.rows
+        (row.mawb, row.hawb, row.pieces, row.manifest_at, row.label_scanned_at,
+         row.xray_at, row.ceisa_at, row.ceisa_response_at) for row in body.rows
     )]
     headers = {"Content-Disposition": f'attachment; filename="matrix.{body.format}"', "Cache-Control": "no-store"}
     if body.format == "csv":
