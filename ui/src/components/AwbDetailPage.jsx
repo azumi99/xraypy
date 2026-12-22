@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import api, { del } from "../api";
 import { useAwbDisplayStore } from "../store/awbDisplay";
 import { photoPath, photoRefs, photoSyncLabel, photoSyncPaths, photoSyncStatus } from "../photoSync";
-import { formatTableDateTime } from "../tableDates";
+import { formatTableDateTime, formatWibTimestamp } from "../tableDates";
 
 const photoUrl = (ref) => `/api/sync/photo?ref=${encodeURIComponent(ref)}`;
 const syncTones = { synced: "success", pending: "pending", failed: "danger", stored: "info", missing: "warning" };
@@ -328,10 +328,10 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                   <dl className="awb-info-list">
                     {[
                       ["MAWB", item.awb_number], ["HAWB", item.hawb_number],
-                      ["Dibuat", item.created_at], ["Paired", item.paired_at],
-                      [photos.oversized ? "Waktu foto fisik" : "Waktu capture", photos.at],
+                      ["Dibuat", formatWibTimestamp(item.created_at)], ["Paired", formatWibTimestamp(item.paired_at)],
+                      [photos.oversized ? "Waktu foto fisik" : "Waktu capture", formatWibTimestamp(photos.at)],
                       ...(photos.oversized ? [["Ditandai oleh", photos.capturedBy]] : []),
-                    ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}
+                    ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd className="tabular-nums">{value ?? "—"}</dd></div>)}
                   </dl>
                   {(ceisaMessage || ceisaSteps.length > 0) && <details className="awb-capture-disclosure">
                     <summary>Riwayat CEISA</summary>

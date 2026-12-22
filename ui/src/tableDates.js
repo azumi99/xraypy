@@ -8,6 +8,12 @@ export function formatTableDateTime(timestamp) {
   return `${parts.day}-${parts.month}-${parts.year} ${parts.hour}:${parts.minute}`;
 }
 
+// ISO timestamps from the API (UTC or with an offset) shown as "21-12-2026 15:36 WIB"; null when unparseable.
+export function formatWibTimestamp(value) {
+  const timestamp = parseWibDateTime(value);
+  return timestamp === null ? null : `${formatTableDateTime(timestamp)} WIB`;
+}
+
 export function formatTableDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? "");
   return match ? `${match[3]}-${match[2]}-${match[1]}` : value;
