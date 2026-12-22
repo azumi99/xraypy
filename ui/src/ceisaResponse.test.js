@@ -12,7 +12,10 @@ test("extracts the CEISA message for CN1 and CN Duty and preserves other respons
   assert.equal(format(["CN DUTTY"]), "Sukses Kirim Foto Xray");
   assert.equal(format(["CN Duty"]), "Sukses Kirim Foto Xray");
   assert.equal(format(["BC23"]), json);
-  assert.equal(format(["CN10"]), json);
+  assert.equal(format(["CN5"]), "Sukses Kirim Foto Xray");
+  assert.equal(format(["cn 10"]), "Sukses Kirim Foto Xray");
+  assert.equal(format(["ON DUTY"]), "Sukses Kirim Foto Xray");
+  assert.equal(format(["UN DUTY"]), json);
   assert.equal(format(undefined), json);
   assert.equal(format(["CN1"], "QUEUED"), "QUEUED");
   assert.equal(format(["CN1"], '{"code":"200"}'), '{"code":"200"}');
@@ -27,7 +30,7 @@ test("reads the CEISA timestamp without shifting the time", () => {
   assert.equal(timestamp(null), "");
 });
 
-test("recognizes CN1 from nomorAju when the row has no clearance type", () => {
+test("recognizes a CN type from nomorAju when the row has no clearance type", () => {
   const payload = {
     status: true,
     data: { nomorAju: "092901630103400000000020261207010680650820CN1" },
@@ -39,6 +42,8 @@ test("recognizes CN1 from nomorAju when the row has no clearance type", () => {
     assert.equal(formatCeisaResponse({ ceisa_response }), payload.message);
     assert.equal(ceisaResponseTimestamp({ ceisa_response }), payload.timestamp);
   }
+  const cn5 = { ...payload, data: { nomorAju: "092901630103400000000020261222010680650820CN5" } };
+  assert.equal(formatCeisaResponse({ ceisa_response: cn5 }), payload.message);
 });
 
 test("shows the highest CEISA step in the list and sorts piece history by code", () => {
@@ -63,10 +68,10 @@ test("shows the highest CEISA step in the list and sorts piece history by code",
 
 test("shows the CEISA rejection message instead of raw JSON for other clearance types", () => {
   const rejected = '{"status":false,"message":"Clearance type not found."}';
-  assert.equal(formatCeisaResponse({ clearance_types: ["CN10"], ceisa_response: rejected }), "Clearance type not found.");
+  assert.equal(formatCeisaResponse({ clearance_types: ["BC23"], ceisa_response: rejected }), "Clearance type not found.");
   assert.equal(formatCeisaResponse({ clearance_types: [], ceisa_response: JSON.parse(rejected) }), "Clearance type not found.");
   const failedHistory = [{ label: "FAILED", waktu: "2026-12-14 16:50:00", message: "Data tidak valid" }];
-  assert.equal(formatCeisaResponse({ clearance_types: ["CN10"], ceisa_response: failedHistory }), "Data tidak valid");
+  assert.equal(formatCeisaResponse({ clearance_types: ["BC23"], ceisa_response: failedHistory }), "Data tidak valid");
   const ok = '{"status":true,"message":"OK"}';
-  assert.equal(formatCeisaResponse({ clearance_types: ["CN10"], ceisa_response: ok }), ok);
+  assert.equal(formatCeisaResponse({ clearance_types: ["BC23"], ceisa_response: ok }), ok);
 });

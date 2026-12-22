@@ -156,9 +156,10 @@ def test_summary_endpoint_caches_manifest_lookups(client):
     assert client.get("/api/dashboard/summary?period=1y").status_code == 422
 
 
-def test_ceisa_is_done_at_submit_for_cn1_and_duty_and_at_match_otherwise():
+def test_ceisa_is_done_at_submit_for_cn_and_duty_and_at_match_otherwise():
     assert dashboard.submits_to_ceisa(["CN1"]) and dashboard.submits_to_ceisa(["ON DUTY"])
-    assert dashboard.submits_to_ceisa(["on_duty"]) and not dashboard.submits_to_ceisa(["BC23", "CN10", "UN DUTY"])
+    assert dashboard.submits_to_ceisa(["on_duty"]) and not dashboard.submits_to_ceisa(["BC23", "UN DUTY"])
+    assert all(dashboard.submits_to_ceisa([kind]) for kind in ("CN5", "cn 10", "CN DUTTY"))
     items = [
         awb(1, "M1", "H1", ceisa="matched"),    # CN1: still owes a submit
         awb(2, "M1", "H2", ceisa="matched"),    # BC23: done

@@ -124,12 +124,12 @@ def _ceisa_failure(item) -> tuple[str, datetime | None]:
     return summary or "", _aware(timestamp, WIB) if timestamp else None
 
 
-SUBMIT_TYPES = re.compile(r"CN1|CNDUTT?Y|ONDUTT?Y")  # same set as ui/src/ceisaResponse.js
+SUBMIT_TYPES = re.compile(r"CN|ONDUTT?Y")  # any CN type (CN1, CN5, …) or ON DUTY; same rule as ui/src/ceisaResponse.js
 
 
 def submits_to_ceisa(types) -> bool:
-    """CN1 and ON DUTY shipments finish at SUBMITED; every other clearance type finishes at MATCHED."""
-    return any(SUBMIT_TYPES.fullmatch(re.sub(r"[\s_-]+", "", kind or "").upper()) for kind in types)
+    """CN and ON DUTY shipments finish at SUBMITED; every other clearance type finishes at MATCHED."""
+    return any(SUBMIT_TYPES.search(re.sub(r"[\s_-]+", "", kind or "").upper()) for kind in types)
 
 
 def ceisa_stage(item, types) -> str:

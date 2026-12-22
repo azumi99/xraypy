@@ -16,10 +16,15 @@ function parseCeisaResponse(response) {
   }
 }
 
+// Any clearance type containing "CN" (CN1, CN5, CN DUTY, …) or ON DUTY; same rule as app/dashboard.py.
+function isCnClearanceType(type) {
+  return typeof type === "string" && /CN|ONDUTT?Y/.test(type.replace(/[\s_-]+/g, "").toUpperCase());
+}
+
 function usesCeisaMessage(types, payload) {
   const nomorAju = payload?.data?.nomorAju;
-  return types?.some((type) => /^(CN1|CNDUTTY|CNDUTY|ONDUTTY|ONDUTY)$/.test(type.replace(/[\s_-]+/g, "").toUpperCase()))
-    || (typeof nomorAju === "string" && nomorAju.trim().toUpperCase().endsWith("CN1"));
+  return types?.some(isCnClearanceType)
+    || (typeof nomorAju === "string" && nomorAju.toUpperCase().includes("CN"));
 }
 
 export function ceisaResponseSteps({ ceisa_response: response }) {
