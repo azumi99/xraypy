@@ -266,7 +266,8 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const [currentPath, navigateRoute] = usePathRoute();
   const readOnly = user.role === "bc";
   const admin = user.role === "admin";
-  const printOnly = user.role === "label_print";
+  const generalPrint = user.role === "general_label_print";
+  const printOnly = user.role === "label_print" || generalPrint;
   const requestedPath = warehousePath(currentPath, user.access);
   const requestedPage = requestedPath.slice(user.access.length + 1);
   const labelsPath = warehousePath("/labels", user.access);
@@ -274,7 +275,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const clearancePath = warehousePath("/clearance-type", user.access);
   const settingsPath = warehousePath("/settings", user.access);
   const menus = menusForUser(user);
-  const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) || (user.pjt_code && requestedPath === settingsPath)
+  const rolePath = printOnly ? ([guidePath, clearancePath].includes(requestedPath) || ((user.pjt_code || generalPrint) && requestedPath === settingsPath)
     ? requestedPath : labelsPath) : readOnly && requestedPage !== "/awb/rescan" && !awbRescanDetailId(requestedPage) && !/^\/(?:dashboard|live|awb(?:\/\d+)?|matrix|settings|labels(?:\/guide)?)$/.test(requestedPage)
     ? warehousePath("/dashboard", user.access)
     : (["/users", "/whatsapp"].includes(requestedPage) || excelImportPaths.includes(`/${requestedPage.split("/")[1]}`))
@@ -491,7 +492,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
         </nav>
         <div className="sidebar-footer md:mt-auto">
           <div className="sidebar-account">
-            <div className="sidebar-account-heading"><span>{admin ? "ADMIN GLOBAL" : printOnly ? "PRINT LABEL" : readOnly ? "BEA CUKAI" : "AKUN OPERATOR"}</span><span className="sidebar-warehouse">{admin ? "CAS / BGD" : user.access.toUpperCase()}</span></div>
+            <div className="sidebar-account-heading"><span>{admin ? "ADMIN GLOBAL" : printOnly ? generalPrint ? "PRINT LABEL UMUM" : "PRINT LABEL" : readOnly ? "BEA CUKAI" : "AKUN OPERATOR"}</span><span className="sidebar-warehouse">{admin ? "CAS / BGD" : user.access.toUpperCase()}</span></div>
             {printOnly && user.pjt_code && <span className="sidebar-email">Kode PJT {user.pjt_code}</span>}
             <span className="sidebar-email">{user.email}</span>
             {user.warehouses?.length > 1 && <label className="mt-3 block text-xs font-bold">
@@ -586,8 +587,8 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
           {activePath === "/matrix" && <MatrixTab key={user.access} onEvent={onEvent} connected={connected} />}
           {activePath === "/labels" && (showingPrintGuide
             ? <PrintLabelGuide labelsPath={labelsPath} />
-            : <LabelsTab printOnly={printOnly} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
-          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} warehouse={user.access} readOnly={readOnly || (printOnly && !user.pjt_code)} canDownloadTemplate={!readOnly} />}
+            : <LabelsTab printOnly={printOnly && !generalPrint} showPjtCode={generalPrint} accountPjtCode={user.pjt_code} guidePath={guidePath} />)}
+          {activePath === "/clearance-type" && <ClearanceTypeTab key={user.access} warehouse={user.access} readOnly={readOnly || (printOnly && !generalPrint && !user.pjt_code)} canDownloadTemplate={!readOnly} />}
           {admin && activePath === "/users" && <UsersTab />}
           {admin && activePath === "/whatsapp" && <WhatsAppTab />}
           {admin && excelImportPaths.includes(activePath) &&
@@ -598,7 +599,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
               <p>Warehouse <strong>{user.access.toUpperCase()}</strong></p>
               <span className="settings-refresh">Diperbarui setiap 5 detik</span>
             </header>}
-            <AccountSettings email={user.email} onChanged={onAccountChanged} />
+            <AccountSettings email={user.email} onChanged={onAccountChanged} lockEmail={generalPrint} />
             <MfaSettings key={user.email} email={user.email} usesMobile={user.role === undefined} />
             {!printOnly && !readOnly && <SettingsTab warehouse={user.access} />}
           </div>}

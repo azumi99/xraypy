@@ -30,9 +30,11 @@ export function belongsToMachine(awb, machineId) {
   return !machineId || awb.machine_id == null || awb.machine_id === machineId;
 }
 
-export default function ScanQueue({ warehouse, machineId, onEvent, connected, waitingEventsAvailable, visible = true }) {
+export default function ScanQueue({ warehouse, machineId, onEvent, connected, waitingEventsAvailable,
+  visible = true, monitor = false }) {
   const [waiting, setWaiting] = useState([]);
   const [previews, setPreviews] = useState([]);
+  const [monitorPreviews, setMonitorPreviews] = useState([]);
   const [waitingError, setWaitingError] = useState(false);
   const refreshTimer = useRef(null);
   const waitingRequest = useRef(null);
@@ -68,6 +70,7 @@ export default function ScanQueue({ warehouse, machineId, onEvent, connected, wa
       if (event.type === "parcel.saved" && event.awb_id != null) {
         setWaiting((current) => current.filter((awb) => String(awb.id) !== String(event.awb_id)));
         scheduleWaitingRefresh(0);
+        if (monitor) return;
         const savedAt = Date.now();
         api(`/awb/${encodeURIComponent(event.awb_id)}`, { cache: "no-store", signal: controller.signal })
           .then((awb) => {
@@ -95,7 +98,30 @@ export default function ScanQueue({ warehouse, machineId, onEvent, connected, wa
       waitingRequest.current?.abort();
       waitingRequest.current = null;
     };
-  }, [machineId, onEvent, scheduleWaitingRefresh, visible, warehouse]);
+  }, [machineId, monitor, onEvent, scheduleWaitingRefresh, visible, warehouse]);
+
+  useEffect(() => {
+    if (!monitor || !visible || !machineId) return;
+    const controller = new AbortController();
+    let timer;
+    async function refresh() {
+      try {
+        const data = await api(`/live-monitor/recent-captures?machine=${encodeURIComponent(machineId)}`, {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setMonitorPreviews(data.items);
+      } catch {
+        if (!controller.signal.aborted) setMonitorPreviews([]);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 3000);
+      }
+    }
+    refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [machineId, monitor, visible, warehouse]);
   useEffect(() => {
     if (visible && connected) scheduleWaitingRefresh(0);
   }, [connected, scheduleWaitingRefresh, visible]);
@@ -120,7 +146,7 @@ export default function ScanQueue({ warehouse, machineId, onEvent, connected, wa
     return () => clearTimeout(timer);
   }, [previews]);
 
-  const recent = previews.filter((entry) => entry.warehouse === warehouse);
+  const recent = monitor ? monitorPreviews : previews.filter((entry) => entry.warehouse === warehouse).map(({ awb }) => awb);
   return (
     <section className="panel min-w-0" aria-labelledby="live-queue-title">
       <div className="scan-list-heading">
@@ -146,7 +172,7 @@ export default function ScanQueue({ warehouse, machineId, onEvent, connected, wa
       {recent.length > 0 && <section className="mt-5 border-t border-[var(--border)] pt-4" aria-label="Baru Dipindai">
         <h4 className="mb-3 text-sm font-bold">Baru Dipindai</h4>
         <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {recent.map(({ awb }) => (
+          {recent.map((awb) => (
             <li key={awb.parcel.id} className="min-w-0 rounded-xl border border-[var(--border)] p-3">
               <p className="mb-2 break-words text-sm font-bold">HAWB {awb.hawb_number || "—"}
                 {awb.part != null && <span className="muted ml-2 text-xs font-normal">Koli {awb.part}/{awb.total ?? "—"}</span>}

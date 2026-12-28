@@ -7,15 +7,15 @@ from io import BytesIO
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from openpyxl import Workbook, load_workbook
 import xlrd
 from pydantic import BaseModel
 
-from .clearance_audit import import_metadata
+from .clearance_audit import ExcelImportHistoryQuery, import_metadata
 from .pjt import normalize_pjt_code
-from .security import identity, require_operator
+from .security import identity, require_operator, upload_owner
 from .warehouse import current_warehouse
 
 router = APIRouter(prefix="/labels", tags=["labels"], dependencies=[Depends(require_operator)])
@@ -38,7 +38,7 @@ def _text(value):
     return str(value).strip() if value is not None and str(value).strip() else None
 
 
-def _parse_rows(values, *, track_rows=False) -> list[tuple]:
+def _parse_rows(values, *, track_rows=False, require_pjt=False) -> list[tuple]:
     headers = [str(value or "").strip().lower() for value in next(values, ())]
     if "mawb" not in headers or "hawb" not in headers:
         raise ValueError("Workbook must contain mawb and hawb headers")
@@ -49,6 +49,12 @@ def _parse_rows(values, *, track_rows=False) -> list[tuple]:
         hawb = str(row.get("hawb") or "").strip()
         if not mawb and not hawb:
             continue
+        pjt = None
+        if require_pjt:
+            try:
+                pjt = normalize_pjt_code(str(row.get("kode pjt") or row.get("pjt_code") or row.get("pjt code") or ""))
+            except ValueError as exc:
+                raise ValueError(f"Baris {number}: {exc}") from exc
         pcs_mawb = _count(row.get("pcs_mawb"), "pcs_mawb")
         pcs_hawb = _count(row.get("pcs_hawb"), "pcs_hawb")
         flight = _text(row.get("flightno")) or _text(row.get("flight_no"))
@@ -56,7 +62,7 @@ def _parse_rows(values, *, track_rows=False) -> list[tuple]:
             raise ValueError("Workbook expands to more than 100000 labels")
         for part in range(1, (pcs_hawb or 1) + 1):
             label = (mawb, pcs_mawb, hawb, pcs_hawb, part, _text(row.get("airlines_name")), flight, _text(row.get("route")))
-            rows.append((number, *label) if track_rows else label)
+            rows.append((number, *label, pjt) if require_pjt else (number, *label) if track_rows else label)
     return rows
 
 
@@ -85,7 +91,22 @@ async def list_labels(request: Request):
     if (identity(request) or {}).get("role") == "label_print":
         code = request.state.label_pjt_code
         return await store.list_labels(code) if code else []
-    return await store.list_labels()
+    owner = upload_owner(request)
+    return await store.list_labels(owner=owner) if owner is not None else await store.list_labels()
+
+
+@router.get("/import-history")
+async def label_import_history(request: Request, query: Annotated[ExcelImportHistoryQuery, Query()]):
+    return await request.app.state.store.excel_import_history(
+        request.state.validated_user["email"], query.offset, filters=query, import_type="label",
+    )
+
+
+@router.get("/import-history/{import_id}")
+async def label_import_details(import_id: str, request: Request, page: int = Query(1, ge=1, le=1_000_000)):
+    return await request.app.state.store.excel_import_history(
+        request.state.validated_user["email"], (page - 1) * 20, import_id, import_type="label",
+    )
 
 
 @router.get("/pjt-codes")
@@ -95,10 +116,13 @@ async def list_pjt_codes(request: Request):
 
 @router.get("/template")
 async def download_template(request: Request):
-    if (identity(request) or {}).get("role") == "label_print":
+    owner = upload_owner(request)
+    if owner is not None or (identity(request) or {}).get("role") == "label_print":
         workbook = Workbook()
-        workbook.active.append(["Mawb", "Pcs_mawb", "Hawb", "Pcs_hawb", "Airlines_name", "FlightNo", "Route"])
-        workbook.active.append(["273-07001551", 8, "WFCGK61108", 8, "Garuda Indonesia", "SZX", "SZX-CGK"])
+        workbook.active.append(["Mawb", "Pcs_mawb", "Hawb", "Pcs_hawb", "Airlines_name", "FlightNo", "Route",
+                                *(["Kode PJT"] if owner is not None else [])])
+        if owner is None:
+            workbook.active.append(["273-07001551", 8, "WFCGK61108", 8, "Garuda Indonesia", "SZX", "SZX-CGK"])
         output = BytesIO()
         workbook.save(output)
         workbook.close()
@@ -126,6 +150,8 @@ async def import_labels(request: Request, file: Annotated[UploadFile, File()],
     store = request.app.state.store
     print_only = (identity(request) or {}).get("role") == "label_print"
     rows = []
+    row_codes = None
+    owner = upload_owner(request)
     code = None
     try:
         if print_only:
@@ -134,11 +160,14 @@ async def import_labels(request: Request, file: Annotated[UploadFile, File()],
                 raise HTTPException(403, "Akun belum memiliki kode PJT.")
             if pjt_code and normalize_pjt_code(pjt_code) != code:
                 raise HTTPException(403, "Import hanya untuk PJT akun ini.")
-        else:
+        elif owner is None:
             code = normalize_pjt_code(pjt_code) if pjt_code else None
         if code:
             metadata = (*metadata[:4], code, *metadata[5:])
-        rows = await asyncio.to_thread(parse_workbook, payload, partial(_parse_rows, track_rows=True))
+        rows = await asyncio.to_thread(parse_workbook, payload, partial(_parse_rows, track_rows=True, require_pjt=owner is not None))
+        if owner is not None:
+            row_codes = {row[0]: row[-1] for row in rows}
+            rows = [row[:-1] for row in rows]
         if code and not print_only and code not in await list_pjt_codes(request):
             raise HTTPException(422, "Kode PJT belum terdaftar di warehouse ini.")
     except (HTTPException, ValueError) as exc:
@@ -146,7 +175,13 @@ async def import_labels(request: Request, file: Annotated[UploadFile, File()],
         await store.import_labels(rows, code, metadata=metadata, error=message)
         status = exc.status_code if isinstance(exc, HTTPException) else 400
         raise HTTPException(status, message, headers={"X-Import-ID": metadata[0]}) from exc
-    return await store.import_labels(rows, code, metadata=metadata)
+    try:
+        if row_codes is None:
+            return await store.import_labels(rows, code, metadata=metadata)
+        return await store.import_labels(rows, code, metadata=metadata, row_codes=row_codes)
+    except ValueError as exc:
+        await store.import_labels(rows, code, metadata=metadata, error=str(exc), row_codes=row_codes)
+        raise HTTPException(409, str(exc), headers={"X-Import-ID": metadata[0]}) from exc
 
 
 @router.post("/delete-many")
@@ -157,4 +192,6 @@ async def delete_labels(body: DeleteLabels, request: Request):
         if not code:
             raise HTTPException(403, "Akun belum memiliki kode PJT.")
         return {"deleted": await store.delete_labels(body.ids, code)}
-    return {"deleted": await store.delete_labels(body.ids)}
+    owner = upload_owner(request)
+    deleted = await store.delete_labels(body.ids, owner=owner) if owner is not None else await store.delete_labels(body.ids)
+    return {"deleted": deleted}

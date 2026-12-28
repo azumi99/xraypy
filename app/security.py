@@ -33,7 +33,7 @@ def issue_session(settings, user: dict) -> tuple[str, dict]:
     if user.get("role") == "pjt_label_print":
         # Older backends compare the token role to the DB role literally.
         claims["role"] = "label_print:pjt"
-    elif user.get("role") in ("bc", "label_print", "admin"):
+    elif user.get("role") in ("bc", "label_print", "general_label_print", "admin"):
         claims["role"] = user["role"]
     claims["ver"] = user.get("session_version", 0)
     return jwt.encode(claims, settings.jwt_secret, algorithm="HS256"), claims
@@ -88,7 +88,7 @@ def identity(connection):
 def public_user(user: dict) -> dict:
     result = {"email": user["email"], "access": user["access"]}
     role = user.get("role")
-    if role in ("bc", "label_print", "pjt_label_print", "admin"):
+    if role in ("bc", "label_print", "pjt_label_print", "general_label_print", "admin"):
         result["role"] = "label_print" if role == "pjt_label_print" else role
     if role in ("operator", "pjt_label_print") and user.get("pjt_code"):
         result["pjt_code"] = user["pjt_code"]
@@ -101,6 +101,12 @@ def public_user(user: dict) -> dict:
 
 def authorized(connection) -> bool:
     return identity(connection) is not None
+
+
+def upload_owner(request: Request) -> str | None:
+    if request.state.auth_role == "general_label_print":
+        return request.state.validated_user["email"]
+    return None
 
 
 def require_operator(request: Request) -> None:

@@ -7,11 +7,13 @@ import { captureTimestamp } from "../capturePhotos";
 export { captureTimestamp };
 
 export const CEISA_TIME_COLUMN = "Waktu Response CEISA";
+export const AWB_PJT_CODE_COLUMN = "KODE PPJK/PJT";
 export function awbPieceColumns(warehouse) {
   const labels = shipmentLabels(warehouse);
   return [
     "#", "MAWB", "HAWB", "BC11", "Pieces", labels.clearanceType,
-    labels.pjtCode, "Origin", "Destination", "Status", "Waktu X-ray (WIB)", "STATUS CEISA",
+    warehouse === "bgd" ? labels.pjtCode : AWB_PJT_CODE_COLUMN,
+    "Origin", "Destination", "Status", "Waktu X-ray (WIB)", "STATUS CEISA",
     "CEISA Response", CEISA_TIME_COLUMN,
   ];
 }

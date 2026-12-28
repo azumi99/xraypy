@@ -128,7 +128,7 @@ function MachineDetail({ machine, warehouse, canGoBack, onBack, onEvent, connect
       <FrameMonitorView machineId={machine.machine_id} view="side" title="Tampak Samping" />
     </div>
     <ScanQueue key={machine.machine_id} warehouse={warehouse} machineId={machine.machine_id} onEvent={onEvent}
-      connected={connected} waitingEventsAvailable={waitingEventsAvailable} />
+      connected={connected} waitingEventsAvailable={waitingEventsAvailable} monitor />
   </div>;
 }
 

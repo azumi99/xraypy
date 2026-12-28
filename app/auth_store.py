@@ -50,19 +50,20 @@ class AuthStore:
             schema = """CREATE TABLE IF NOT EXISTS auth_users (
                 email TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
                 access TEXT NOT NULL CHECK (access IN ('cas', 'bgd', 'all')),
-                role TEXT NOT NULL DEFAULT 'operator' CHECK (role IN ('operator', 'bc', 'label_print', 'admin', 'pjt_label_print', 'multiple_warehouse')),
+                role TEXT NOT NULL DEFAULT 'operator' CHECK (role IN ('operator', 'bc', 'label_print', 'admin', 'pjt_label_print', 'multiple_warehouse', 'general_label_print')),
                 active BOOLEAN NOT NULL DEFAULT TRUE, session_version INTEGER NOT NULL DEFAULT 0, pjt_code TEXT, menu_access TEXT,
+                original_email TEXT, mfa_state TEXT,
                 CHECK ((role = 'multiple_warehouse') = (access = 'all'))
             )"""
             with self.sqlite:
                 self.sqlite.execute("BEGIN")
                 self.sqlite.execute(schema)
                 existing = self.sqlite.execute("SELECT sql FROM sqlite_master WHERE name='auth_users'").fetchone()[0]
-                if "'all'" not in existing:
+                if "'general_label_print'" not in existing:
                     columns = {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}
                     fields = {
                         "role": "'operator'", "active": "TRUE", "session_version": "0", "pjt_code": "NULL",
-                        "menu_access": "NULL",
+                        "menu_access": "NULL", "original_email": "NULL", "mfa_state": "NULL",
                     }
                     values = ", ".join(field if field in columns else default for field, default in fields.items())
                     old_role = "role" if "role" in columns else fields["role"]
@@ -70,15 +71,16 @@ class AuthStore:
                     self.sqlite.execute(schema)
                     self.sqlite.execute(
                         "INSERT INTO auth_users "
-                        "(email, password_hash, access, role, active, session_version, pjt_code, menu_access) "
+                        "(email, password_hash, access, role, active, session_version, pjt_code, menu_access, original_email, mfa_state) "
                         f"SELECT email, password_hash, CASE WHEN {old_role}='multiple_warehouse' THEN 'all' ELSE access END, {values} FROM auth_users_previous"
                     )
                     self.sqlite.execute("DROP TABLE auth_users_previous")
-                    self.sqlite.execute(
-                        """UPDATE auth_users
-                           SET role='multiple_warehouse', access='all'
-                           WHERE (email='bambang@paratekno.com' AND role='operator') OR role='multiple_warehouse'"""
-                    )
+                    if "'all'" not in existing:
+                        self.sqlite.execute(
+                            """UPDATE auth_users
+                               SET role='multiple_warehouse', access='all'
+                               WHERE (email='bambang@paratekno.com' AND role='operator') OR role='multiple_warehouse'"""
+                        )
                 if "warehouse_roles" in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:
                     self.sqlite.execute("ALTER TABLE auth_users DROP COLUMN warehouse_roles")
                 if "original_email" not in {row[1] for row in self.sqlite.execute("PRAGMA table_info(auth_users)")}:

@@ -133,6 +133,34 @@ def label_audit_key(row):
     return row[0], row[2], row[4]
 
 
+def check_import_owner(rows, existing, owner):
+    if owner is not None:
+        for number, mawb, hawb, *_ in rows:
+            current = existing.get((mawb, hawb))
+            if current is not None and current["uploaded_by"] != owner:
+                raise ValueError(f"Baris {number}: MAWB dan HAWB sudah terdaftar di luar akun ini.")
+
+
+def classify_owned_label_rows(rows, records, row_codes, owner, error):
+    existing = {(row["pjt_code"], *tuple(row)[:3]): row for row in records}
+    groups = {}
+    for row in rows:
+        code = row_codes[row[0]]
+        current = existing.get((code, *label_audit_key(row[1:])))
+        if not error and current is not None and current["uploaded_by"] != owner:
+            raise ValueError(f"Baris {row[0]}: label sudah terdaftar di luar akun ini.")
+        groups.setdefault(code, []).append(row)
+    snapshots = {}
+    for (code, *key), row in existing.items():
+        snapshots.setdefault(code, {})[tuple(key)] = tuple(row)[3:-2]
+    writes, audit = [], []
+    for code, group in groups.items():
+        changed, details = classify_label_rows(group, snapshots.get(code, {}), code, error)
+        writes.extend((*row, code) for row in changed)
+        audit.extend(details)
+    return writes, audit
+
+
 def classify_label_rows(rows, existing, pjt_code, error):
     latest = {}
     audit = []

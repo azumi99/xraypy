@@ -7,6 +7,7 @@ ROLE_MENUS = {
     "operator": ("/dashboard", "/live", "/awb", "/matrix", "/daily-report", "/labels", "/clearance-type", "/settings"),
     "bc": ("/dashboard", "/live", "/awb", "/matrix", "/labels", "/settings"),
     "label_print": ("/labels", "/clearance-type"),
+    "general_label_print": ("/labels", "/clearance-type", "/settings"),
     "pjt_label_print": ("/labels", "/clearance-type", "/settings"),
 }
 READ_ONLY_MENUS = ("/dashboard", "/awb", "/matrix", "/labels", "/clearance-type")
@@ -28,7 +29,7 @@ def allowed_menus(user):
     custom = user.get("menu_access")
     if custom is None:
         return ROLE_MENUS.get(role, ())
-    return tuple(menu for menu in GRANTABLE_MENUS.get(role, ()) if menu in custom or (role == "bc" and menu == "/settings"))
+    return tuple(menu for menu in GRANTABLE_MENUS.get(role, ()) if menu in custom or (role in ("bc", "general_label_print") and menu == "/settings"))
 
 
 def page_allowed(path, menus):
@@ -45,7 +46,9 @@ def page_allowed(path, menus):
 
 def api_allowed(path, method, menus):
     allowed = set(menus)
-    if path.startswith("/api/live-monitor/watch/") or path == "/api/live-monitor/machines":
+    if path.startswith("/api/live-monitor/watch/") or path in (
+        "/api/live-monitor/machines", "/api/live-monitor/recent-captures",
+    ):
         return "/live" in allowed
     if path.startswith("/api/auth/"):
         return True

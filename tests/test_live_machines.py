@@ -1,8 +1,10 @@
 """Live Monitor keeps one stream per X-ray machine of a warehouse."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -125,6 +127,42 @@ def test_legacy_routes_map_to_the_builtin_machine(client):
 
 def test_machine_status_requires_live_access(client):
     assert client.get("/api/live-monitor/machines").status_code == 401
+
+
+def test_recent_captures_show_only_recent_pairs_for_monitor_machine(client, shape):
+    store = client.app.state.store
+
+    async def capture(warehouse, machine, part):
+        token = warehouse_context.set(warehouse)
+        try:
+            await store.insert_awb("MAWB", hawb_number="HAWB", part=part, total=4, machine_id=machine)
+            await store.finalize_new(
+                batch_id=machine, track_id=part, embedding=np.ones(64, dtype=np.float32),
+                model_name="test", model_version="test", shape=shape,
+                crop_ref=f"{warehouse}/{machine}/photo-{part}.png",
+                sim_score=None, require_awb=True, machine_id=machine,
+            )
+        finally:
+            warehouse_context.reset(token)
+
+    path = "/api/live-monitor/recent-captures?machine=M2"
+    assert client.get(path).status_code == 401
+    for part in range(1, 5):
+        asyncio.run(capture("cas", "M2", part))
+    asyncio.run(capture("cas", "DEFAULT", 1))
+    asyncio.run(capture("bgd", "M2", 1))
+    _login(client)
+    response = client.get(path)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert [item["part"] for item in response.json()["items"]] == [4, 3, 2]
+    assert all(item["parcel"]["crop_ref"].startswith("cas/M2/") for item in response.json()["items"])
+
+    token = warehouse_context.set("cas")
+    try:
+        cutoff = datetime.now(UTC) + timedelta(seconds=1)
+        assert asyncio.run(store.recent_monitor_captures("M2", cutoff)) == []
+    finally:
+        warehouse_context.reset(token)
 
 
 def test_publisher_uses_its_machine_endpoint():

@@ -10,6 +10,7 @@ import asyncpg
 import numpy as np
 
 from ..clearance_audit import (
+    check_import_owner, classify_owned_label_rows,
     HEADER_COLUMNS, ROW_COLUMNS, audit_values, check_existing_cn1_aju, classify_label_rows,
     classify_rows, cn1_aju_numbers, label_audit_key,
 )
@@ -168,10 +169,10 @@ class PgVectorStore(IdentityStore):
                        WHERE warehouse=$1 AND machine_id=$2 RETURNING machine_id"""
         return await self._runrow(query, warehouse, machine_id, name, config) is not None
 
-    async def list_clearance_types(self, pjt_code: str | None = None):
+    async def list_clearance_types(self, pjt_code: str | None = None, *, owner: str | None = None):
         return [dict(row) for row in await self._run(
-            "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM cv.clearance_type WHERE warehouse=$1 AND ($2::text IS NULL OR pjt_code=$2) ORDER BY hawb, mawb",
-            current_warehouse(), pjt_code,
+            "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM cv.clearance_type WHERE warehouse=$1 AND ($2::text IS NULL OR pjt_code=$2) AND ($3::text IS NULL OR uploaded_by=$3) ORDER BY hawb, mawb",
+            current_warehouse(), pjt_code, owner,
         )]
 
     async def clearance_types_by_hawb(self, hawbs: list[str]):
@@ -181,24 +182,25 @@ class PgVectorStore(IdentityStore):
             current_warehouse(), hawbs,
         )
 
-    async def delete_clearance_type(self, mawb: str, hawb: str, *, pjt_code: str | None = None) -> bool:
-        return bool(await self.delete_clearance_types([(mawb, hawb)], pjt_code=pjt_code))
+    async def delete_clearance_type(self, mawb: str, hawb: str, *, pjt_code: str | None = None, owner: str | None = None) -> bool:
+        return bool(await self.delete_clearance_types([(mawb, hawb)], pjt_code=pjt_code, owner=owner))
 
-    async def delete_clearance_types(self, keys: list[tuple[str, str]], *, pjt_code: str | None = None) -> int:
+    async def delete_clearance_types(self, keys: list[tuple[str, str]], *, pjt_code: str | None = None, owner: str | None = None) -> int:
         row = await self._runrow(
             """WITH deleted AS (
                    DELETE FROM cv.clearance_type AS entry
                    USING unnest($2::text[], $3::text[]) AS selected(mawb, hawb)
                    WHERE entry.warehouse=$1 AND entry.mawb=selected.mawb AND entry.hawb=selected.hawb
                      AND ($4::text IS NULL OR entry.pjt_code=$4)
+                     AND ($5::text IS NULL OR entry.uploaded_by=$5)
                    RETURNING 1
                )
                SELECT count(*) FROM deleted""",
-            current_warehouse(), [mawb for mawb, _ in keys], [hawb for _, hawb in keys], pjt_code,
+            current_warehouse(), [mawb for mawb, _ in keys], [hawb for _, hawb in keys], pjt_code, owner,
         )
         return row[0]
 
-    async def import_clearance_types(self, rows, duplicates, metadata, *, pjt_code=None, error=None):
+    async def import_clearance_types(self, rows, duplicates, metadata, *, pjt_code=None, error=None, owner=None):
         assert self._pool is not None
         warehouse = current_warehouse()
         async with self._pool.acquire() as conn, conn.transaction():
@@ -208,14 +210,16 @@ class PgVectorStore(IdentityStore):
                 await conn.execute("LOCK TABLE cv.clearance_type IN SHARE ROW EXCLUSIVE MODE")
                 records = await conn.fetch(
                     """SELECT entry.mawb, entry.hawb, entry.clearance_type, entry.tglawb,
-                              entry.nomor_aju, entry.pjt_code
+                              entry.nomor_aju, entry.pjt_code, entry.uploaded_by
                        FROM cv.clearance_type AS entry
                        JOIN unnest($2::text[], $3::text[]) AS keys(mawb, hawb)
                          USING (mawb, hawb)
                        WHERE entry.warehouse=$1""",
                     warehouse, [row[1] for row in rows], [row[2] for row in rows],
                 )
-                existing = {(row[0], row[1]): tuple(row)[2:] for row in records}
+                records_by_key = {(row["mawb"], row["hawb"]): row for row in records}
+                existing = {key: tuple(row)[2:-1] for key, row in records_by_key.items()}
+                check_import_owner(rows, records_by_key, owner)
             writes, audit = classify_rows(rows, duplicates, existing, pjt_code, error)
             numbers = cn1_aju_numbers(rows, writes, existing) if error is None else {}
             if numbers:
@@ -228,12 +232,12 @@ class PgVectorStore(IdentityStore):
                 check_existing_cn1_aju(rows, numbers, matches)
             if writes:
                 await conn.executemany(
-                    """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    """INSERT INTO cv.clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code, uploaded_by)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                        ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
                            clearance_type=excluded.clearance_type, tglawb=excluded.tglawb,
                            nomor_aju=excluded.nomor_aju, pjt_code=excluded.pjt_code""",
-                    [(warehouse, *row) for row in writes],
+                    [(warehouse, *row, metadata[2]) for row in writes],
                 )
             return await self._write_import_audit(conn, metadata, audit, error)
 
@@ -284,12 +288,13 @@ class PgVectorStore(IdentityStore):
         )
         return {"items": [dict(row) for row in records], "total": total, "upload": dict(upload) if upload else None}
 
-    async def list_labels(self, pjt_code=None):
-        if pjt_code is not None:
-            return [dict(row) for row in await self._run(
-                "SELECT * FROM cv.label_print WHERE pjt_code=$1 ORDER BY created_at DESC, id DESC", pjt_code
-            )]
-        return [dict(row) for row in await self._run("SELECT * FROM cv.label_print ORDER BY created_at DESC, id DESC")]
+    async def list_labels(self, pjt_code=None, *, owner=None):
+        rows = await self._run(
+            """SELECT * FROM cv.label_print WHERE ($1::text IS NULL OR pjt_code=$1)
+                 AND ($2::text IS NULL OR uploaded_by=$2) ORDER BY created_at DESC, id DESC""",
+            pjt_code, owner,
+        )
+        return [{key: row[key] for key in row.keys() if key != "uploaded_by"} for row in rows]
 
     async def photo_reference_exists(self, ref: str) -> bool:
         row = await self._runrow(
@@ -336,56 +341,60 @@ class PgVectorStore(IdentityStore):
             "SELECT DISTINCT mawb FROM cv.label_print WHERE hawb=$1 ORDER BY mawb", hawb_number
         )]
 
-    async def import_labels(self, rows, pjt_code=None, *, metadata=None, error=None):
+    async def import_labels(self, rows, pjt_code=None, *, metadata=None, error=None, row_codes=None):
         assert self._pool is not None
         inserted = updated = 0
         async with self._pool.acquire() as raw, raw.transaction():
             conn = _WarehouseConnection(raw)
             if metadata is not None:
-                existing = {}
+                records = []
                 if error is None and rows:
                     table = warehouse_sql("LOCK TABLE cv.label_print IN SHARE ROW EXCLUSIVE MODE")
                     await raw.execute(table)
                     keys = list({label_audit_key(row[1:]) for row in rows})
                     records = await conn.fetch(
-                        """SELECT l.mawb, l.hawb, l.part, l.pcs_mawb, l.pcs_hawb, l.airlines_name, l.flight_no, l.route
+                        """SELECT l.mawb, l.hawb, l.part, l.pcs_mawb, l.pcs_hawb, l.airlines_name, l.flight_no, l.route, l.pjt_code, l.uploaded_by
                            FROM cv.label_print AS l
                            JOIN unnest($1::text[], $2::text[], $3::integer[]) AS keys(mawb, hawb, part)
                              USING (mawb, hawb, part)
-                           WHERE COALESCE(l.pjt_code, '')=COALESCE($4::text, '')""",
-                        *zip(*keys), pjt_code,
+                           WHERE $5::boolean OR COALESCE(l.pjt_code, '')=COALESCE($4::text, '')""",
+                        *zip(*keys), pjt_code, row_codes is not None,
                     )
-                    existing = {tuple(row)[:3]: tuple(row)[3:] for row in records}
-                rows, audit = classify_label_rows(rows, existing, pjt_code, error)
+                if row_codes is None:
+                    existing = {tuple(row)[:3]: tuple(row)[3:-2] for row in records}
+                    rows, audit = classify_label_rows(rows, existing, pjt_code, error)
+                    rows = [(*row, pjt_code) for row in rows]
+                else:
+                    rows, audit = classify_owned_label_rows(rows, records, row_codes, metadata[2], error)
             query = """INSERT INTO cv.label_print
-                (mawb, pcs_mawb, hawb, pcs_hawb, part, airlines_name, flight_no, route, pjt_code)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                (mawb, pcs_mawb, hawb, pcs_hawb, part, airlines_name, flight_no, route, pjt_code, uploaded_by)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 ON CONFLICT (mawb, hawb, part, COALESCE(pjt_code, '')) DO UPDATE SET
                 pcs_mawb=excluded.pcs_mawb, pcs_hawb=excluded.pcs_hawb,
                 airlines_name=excluded.airlines_name, flight_no=excluded.flight_no,
                 route=excluded.route, updated_at=now()"""
             if metadata is not None:
                 if rows:
-                    await raw.executemany(warehouse_sql(query), [(*row, pjt_code) for row in rows])
+                    await raw.executemany(warehouse_sql(query), [(*row, metadata[2]) for row in rows])
                 totals = await self._write_import_audit(raw, metadata, audit, error, "label")
                 conflicts = totals["updated"] + totals["unchanged"] + totals["duplicates"]
                 return {**totals, "id": metadata[0], "imported": totals["inserted"],
                         "changed": totals["updated"], "updated": conflicts, "skipped": conflicts}
             for row in rows:
-                created = await conn.fetchval(query + " RETURNING (xmax = 0)", *row, pjt_code)
+                created = await conn.fetchval(query + " RETURNING (xmax = 0)", *row, pjt_code, None)
                 if created:
                     inserted += 1
                 else:
                     updated += 1
         return {"imported": inserted, "updated": updated, "skipped": updated}
 
-    async def delete_labels(self, ids, pjt_code=None):
+    async def delete_labels(self, ids, pjt_code=None, *, owner=None):
         assert self._pool is not None
         async with self._pool.acquire() as conn:
             conn = _WarehouseConnection(conn)
             result = await conn.execute(
-                "DELETE FROM cv.label_print WHERE id = ANY($1::bigint[]) AND ($2::text IS NULL OR pjt_code=$2)",
-                ids, pjt_code,
+                "DELETE FROM cv.label_print WHERE id = ANY($1::bigint[]) AND ($2::text IS NULL OR pjt_code=$2) AND ($3::text IS NULL OR uploaded_by=$3)",
+                ids, pjt_code, owner,
             )
         return int(result.split()[-1])
 
@@ -922,6 +931,17 @@ class PgVectorStore(IdentityStore):
     async def oversized_parcel_ids(self) -> set[int]:
         rows = await self._run("SELECT id FROM cv.parcel_identity WHERE oversized_cargo")
         return {row["id"] for row in rows}
+
+    async def recent_monitor_captures(self, machine_id, since):
+        return await self._run(
+            """SELECT a.hawb_number, a.part, a.total, p.id AS parcel_id, p.crop_ref, p.crop_ref_side
+               FROM cv.awb a JOIN cv.parcel_identity p ON p.id=a.parcel_id
+               WHERE a.status='PAIRED' AND a.paired_at > $2 AND NOT p.oversized_cargo
+                 AND COALESCE(p.machine_id, a.machine_id, 'DEFAULT')=$1
+                 AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)
+               ORDER BY a.paired_at DESC, a.id DESC LIMIT 3""",
+            machine_id, since,
+        )
 
     async def daily_xray_captures(self, start, end):
         return await self._run(

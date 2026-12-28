@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -257,6 +258,24 @@ async def live_machines(request: Request):
         for item in items:
             item["waiting_unassigned"] = waiting[None]
     return JSONResponse({"warehouse": warehouse, "items": items}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/recent-captures")
+async def recent_captures(request: Request, machine: MachineId):
+    user = await current_session_user(request, session_claims(request))
+    if not user or "/live" not in allowed_menus(user):
+        raise HTTPException(403, "Live Monitor access required")
+    state = request.app.state
+    if state.settings.live_mirror.mode != "monitor":
+        raise HTTPException(404, "Live Monitor is disabled")
+    since = datetime.now(UTC) - timedelta(minutes=2)
+    rows = await state.store.recent_monitor_captures(machine, since)
+    items = [
+        {"hawb_number": row["hawb_number"], "part": row["part"], "total": row["total"],
+         "parcel": {"id": row["parcel_id"], "crop_ref": row["crop_ref"], "crop_ref_side": row["crop_ref_side"]}}
+        for row in rows
+    ]
+    return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
 
 
 def _session_signature(request, prefix, owner, resource):

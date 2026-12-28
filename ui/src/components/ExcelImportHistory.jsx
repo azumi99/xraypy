@@ -78,7 +78,7 @@ export default function ExcelImportHistory({ global = false, labelImport = false
     let active = true;
     setResult(null);
     setError("");
-    const endpoint = labelImport ? "/users/label-import-history"
+    const endpoint = labelImport ? (global ? "/users/label-import-history" : "/labels/import-history")
       : global ? "/users/clearance-import-history" : "/clearance-types/import-history";
     const path = detailId ? `${endpoint}/${encodeURIComponent(detailId)}` : endpoint;
     const params = new URLSearchParams({ page });

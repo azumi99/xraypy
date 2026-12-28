@@ -1,5 +1,5 @@
 export const ROLE_LABELS = {
-  admin: "Admin global", operator: "Operator", bc: "Bea Cukai", label_print: "Print Label", multiple_warehouse: "Multi Warehouse",
+  admin: "Admin global", operator: "Operator", bc: "Bea Cukai", label_print: "Print Label", general_label_print: "Print Label Umum", multiple_warehouse: "Multi Warehouse",
 };
 export const EMPTY_USER_FILTERS = { email: "", role: "", warehouse: "", status: "" };
 

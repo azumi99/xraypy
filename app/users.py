@@ -16,7 +16,7 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 class UserAccess(BaseModel):
     access: Literal["bgd", "cas", "all"]
-    role: Literal["operator", "bc", "label_print", "multiple_warehouse"]
+    role: Literal["operator", "bc", "label_print", "general_label_print", "multiple_warehouse"]
 
     pjt_code: str | None = None
     menu_access: list[str] | None = Field(default=None, max_length=8)

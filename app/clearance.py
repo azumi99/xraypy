@@ -1,6 +1,7 @@
 """Warehouse-scoped Clearance Type import and listing."""
 
 import asyncio
+import re
 from datetime import UTC, datetime
 from io import BytesIO
 from typing import Annotated
@@ -17,7 +18,7 @@ from pydantic import BaseModel
 from .clearance_audit import ExcelImportHistoryQuery, import_metadata
 from .labels import parse_workbook
 from .pjt import normalize_pjt_code
-from .security import identity
+from .security import identity, upload_owner
 
 router = APIRouter(prefix="/clearance-types", tags=["clearance-types"])
 COLUMNS = ("mawb", "tglawb", "hawb", "nomor_aju", "clearance_type", "Kode PJT")
@@ -67,7 +68,8 @@ async def list_clearance_types(request: Request):
     if (identity(request) or {}).get("role") == "label_print":
         code = request.state.label_pjt_code
         return await store.list_clearance_types(code) if code else []
-    return await store.list_clearance_types()
+    owner = upload_owner(request)
+    return await store.list_clearance_types(owner=owner) if owner is not None else await store.list_clearance_types()
 
 
 def _write_scope(request: Request) -> str | None:
@@ -86,7 +88,9 @@ class ClearanceKey(BaseModel):
 
 @router.post("/delete")
 async def delete_clearance_type(body: ClearanceKey, request: Request):
-    if not await request.app.state.store.delete_clearance_type(body.mawb, body.hawb, pjt_code=_write_scope(request)):
+    if not await request.app.state.store.delete_clearance_type(
+        body.mawb, body.hawb, pjt_code=_write_scope(request), owner=upload_owner(request),
+    ):
         raise HTTPException(404, "Data Clearance Type tidak ditemukan.")
     return {"deleted": 1}
 
@@ -98,7 +102,9 @@ class ClearanceSelection(BaseModel):
 @router.post("/delete-many")
 async def delete_clearance_types(body: ClearanceSelection, request: Request):
     keys = {(item.mawb, item.hawb) for item in body.items}
-    return {"deleted": await request.app.state.store.delete_clearance_types(sorted(keys), pjt_code=_write_scope(request))}
+    return {"deleted": await request.app.state.store.delete_clearance_types(
+        sorted(keys), pjt_code=_write_scope(request), owner=upload_owner(request),
+    )}
 
 
 @router.get("/template")
@@ -179,11 +185,24 @@ async def import_clearance_types(request: Request, file: UploadFile):
     role = request.state.auth_role
     account_code = request.state.label_pjt_code
     metadata = import_metadata(request, file.filename, data, uploaded_at)
+    owner = upload_owner(request)
     import_id = metadata[0]
     store = request.app.state.store
     rows, duplicates = [], []
     try:
         rows, duplicates = await asyncio.to_thread(parse_workbook, data, _parse_rows)
+        if owner is not None:
+            for number, _, _, kind, _, _, pjt in [*rows, *duplicates]:
+                if re.sub(r"[\s_-]+", "", kind).upper() in {"CN1", "ONDUTY", "ONDUTTY", "CNDUTY", "CNDUTTY"}:
+                    raise ValueError(f"Baris {number}: clearance type {kind} tidak diizinkan untuk Print Label Umum.")
+                if not pjt:
+                    raise ValueError(f"Baris {number}: kode PJT wajib diisi.")
+                try:
+                    normalize_pjt_code(pjt)
+                except ValueError as exc:
+                    raise ValueError(f"Baris {number}: {exc}") from exc
+            rows = [(*row[:-1], normalize_pjt_code(row[-1])) for row in rows]
+            duplicates = [(*row[:-1], normalize_pjt_code(row[-1])) for row in duplicates]
         code = account_code if role == "operator" else _write_scope(request)
         if code:
             if any(row[-1] and normalize_pjt_code(row[-1]) != code for row in rows):
@@ -195,7 +214,7 @@ async def import_clearance_types(request: Request, file: UploadFile):
         status = exc.status_code if isinstance(exc, HTTPException) else 400
         raise HTTPException(status, message, headers={"X-Import-ID": import_id}) from exc
     try:
-        totals = await store.import_clearance_types(rows, duplicates, metadata, pjt_code=code)
+        totals = await store.import_clearance_types(rows, duplicates, metadata, pjt_code=code, owner=owner)
     except ValueError as exc:
         await store.import_clearance_types(rows, duplicates, metadata, error=str(exc))
         raise HTTPException(409, str(exc), headers={"X-Import-ID": import_id}) from exc

@@ -65,7 +65,7 @@ async function printLabels(rows, parts, setError) {
   }
 }
 
-export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath }) {
+export default function LabelsTab({ showPjtCode = false, printOnly = false, accountPjtCode, guidePath }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -159,7 +159,7 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
     finally { setBusy(false); }
   };
   const selectedRows = rows.filter((row) => selected.has(row.id));
-  const rowCells = (row) => <><td>{parts.get(row.id)}</td><td>{row.mawb}</td><td>{row.pcs_mawb ?? "-"}</td><td>{row.hawb}</td><td>{row.pcs_hawb ?? "-"}</td><td>{row.airlines_name ?? "-"}</td><td>{row.flight_no ?? "-"}</td><td>{row.route ?? "-"}</td><td className="whitespace-nowrap">{formatCreatedAt(row.created_at)}</td></>;
+  const rowCells = (row) => <><td>{parts.get(row.id)}</td><td>{row.mawb}</td><td>{row.pcs_mawb ?? "-"}</td><td>{row.hawb}</td><td>{row.pcs_hawb ?? "-"}</td><td>{row.airlines_name ?? "-"}</td><td>{row.flight_no ?? "-"}</td><td>{row.route ?? "-"}</td>{showPjtCode && <td>{row.pjt_code ?? "—"}</td>}<td className="whitespace-nowrap">{formatCreatedAt(row.created_at)}</td></>;
   const actions = (items) => <div className="label-actions">
     <button className="label-action label-action-print" onClick={() => print(items)}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M6 9V3h12v6M6 18H4V9h16v9h-2M6 14h12v7H6z" /><path d="M17 11h1" /></svg>Print
@@ -222,8 +222,8 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
       </div>
       <PaginatedTable label="Tabel label, dapat digeser horizontal" page={currentPage} totalPages={pages} onPageChange={setPage}
         recordLabel="label" recordCount={filtered.length} groupCount={grouped ? groups.size : undefined}>
-        <thead><tr><th><input type="checkbox" aria-label="Select all filtered labels" checked={filtered.length > 0 && filtered.every((row) => selected.has(row.id))} onChange={(e) => setSelected((old) => { const next = new Set(old); filtered.forEach((row) => e.target.checked ? next.add(row.id) : next.delete(row.id)); return next; })} /></th><th>Part</th><th>MAWB</th><th>MAWB PCS</th><th>HAWB</th><th>HAWB PCS</th><th>Airlines</th><th>Flight</th><th>Route</th><th>Created At (WIB)</th><th>Actions</th></tr></thead><tbody>
-      {loading ? <tr><td colSpan="11">Loading labels...</td></tr> : !filtered.length ? <tr><td colSpan="11">No labels found.</td></tr> :
+        <thead><tr><th><input type="checkbox" aria-label="Select all filtered labels" checked={filtered.length > 0 && filtered.every((row) => selected.has(row.id))} onChange={(e) => setSelected((old) => { const next = new Set(old); filtered.forEach((row) => e.target.checked ? next.add(row.id) : next.delete(row.id)); return next; })} /></th><th>Part</th><th>MAWB</th><th>MAWB PCS</th><th>HAWB</th><th>HAWB PCS</th><th>Airlines</th><th>Flight</th><th>Route</th>{showPjtCode && <th>Kode PJT</th>}<th>Created At (WIB)</th><th>Actions</th></tr></thead><tbody>
+      {loading ? <tr><td colSpan={showPjtCode ? 12 : 11}>Loading labels...</td></tr> : !filtered.length ? <tr><td colSpan={showPjtCode ? 12 : 11}>No labels found.</td></tr> :
         visible.map(([key, members]) => {
           const first = members[0];
           if (!grouped) return individual(first);
@@ -241,6 +241,7 @@ export default function LabelsTab({ printOnly = false, accountPjtCode, guidePath
               <td>{members.length} parts</td><td>{first.mawb}</td><td>{first.pcs_mawb ?? "-"}</td>
               <td>{first.hawb}</td><td>{first.pcs_hawb ?? "-"}</td><td>{first.airlines_name ?? "-"}</td>
               <td>{first.flight_no ?? "-"}</td><td>{first.route ?? "-"}</td>
+              {showPjtCode && <td>{first.pjt_code ?? "—"}</td>}
               <td className="whitespace-nowrap">{formatCreatedAt(first.created_at)}</td>
               <td onClick={(event) => event.stopPropagation()}>{actions(members)}</td>
             </tr>

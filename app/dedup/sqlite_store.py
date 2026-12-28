@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from ..clearance_audit import (
+    check_import_owner, classify_owned_label_rows,
     HEADER_COLUMNS, ROW_COLUMNS, audit_values, check_existing_cn1_aju, classify_label_rows,
     classify_rows, cn1_aju_numbers, label_audit_key,
 )
@@ -311,7 +312,7 @@ class SqliteStore(IdentityStore):
             _migrate_xray_device_primary_key(self._conn)
             self._conn.executescript(_XRAY_DEVICE_NAME_TRIGGERS)
             columns = {row[1] for row in self._conn.execute("PRAGMA table_info(clearance_type)")}
-            for column in ("tglawb", "nomor_aju", "pjt_code"):
+            for column in ("tglawb", "nomor_aju", "pjt_code", "uploaded_by"):
                 if column not in columns:
                     self._conn.execute(f"ALTER TABLE clearance_type ADD COLUMN {column} TEXT")
             columns = {row[1] for row in self._conn.execute("PRAGMA table_info(clearance_import_log)")}
@@ -389,8 +390,9 @@ class SqliteStore(IdentityStore):
                             raw.execute(f"ALTER TABLE {table} ADD COLUMN rescan_{field} TEXT")
                 for table in ("label_print_bgd", "label_print_cas"):
                     columns = {row[1] for row in raw.execute(f"PRAGMA table_info({table})")}
-                    if "pjt_code" not in columns:
-                        raw.execute(f"ALTER TABLE {table} ADD COLUMN pjt_code TEXT")
+                    for column in ("pjt_code", "uploaded_by"):
+                        if column not in columns:
+                            raw.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
                 conn.commit()
                 with raw:
                     raw.execute("BEGIN IMMEDIATE")
@@ -682,12 +684,12 @@ class SqliteStore(IdentityStore):
                 ).rowcount == 1
         return await asyncio.to_thread(run)
 
-    async def list_clearance_types(self, pjt_code: str | None = None):
+    async def list_clearance_types(self, pjt_code: str | None = None, *, owner: str | None = None):
         def run():
             with self._lock:
                 return [dict(row) for row in self._connect().execute(
-                    "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM clearance_type WHERE warehouse=? AND (? IS NULL OR pjt_code=?) ORDER BY hawb, mawb",
-                    (current_warehouse(), pjt_code, pjt_code),
+                    "SELECT mawb, tglawb, hawb, nomor_aju, clearance_type, pjt_code FROM clearance_type WHERE warehouse=? AND (? IS NULL OR pjt_code=?) AND (? IS NULL OR uploaded_by=?) ORDER BY hawb, mawb",
+                    (current_warehouse(), pjt_code, pjt_code, owner, owner),
                 )]
         return await asyncio.to_thread(run)
 
@@ -708,21 +710,21 @@ class SqliteStore(IdentityStore):
 
         return await asyncio.to_thread(lookup)
 
-    async def delete_clearance_type(self, mawb: str, hawb: str, *, pjt_code: str | None = None) -> bool:
-        return bool(await self.delete_clearance_types([(mawb, hawb)], pjt_code=pjt_code))
+    async def delete_clearance_type(self, mawb: str, hawb: str, *, pjt_code: str | None = None, owner: str | None = None) -> bool:
+        return bool(await self.delete_clearance_types([(mawb, hawb)], pjt_code=pjt_code, owner=owner))
 
-    async def delete_clearance_types(self, keys: list[tuple[str, str]], *, pjt_code: str | None = None) -> int:
+    async def delete_clearance_types(self, keys: list[tuple[str, str]], *, pjt_code: str | None = None, owner: str | None = None) -> int:
         def run():
             warehouse = current_warehouse()
             with self._lock, self._connect() as conn:
                 return conn.executemany(
-                    "DELETE FROM clearance_type WHERE warehouse=? AND mawb=? AND hawb=? AND (? IS NULL OR pjt_code=?)",
-                    ((warehouse, mawb, hawb, pjt_code, pjt_code) for mawb, hawb in keys),
+                    "DELETE FROM clearance_type WHERE warehouse=? AND mawb=? AND hawb=? AND (? IS NULL OR pjt_code=?) AND (? IS NULL OR uploaded_by=?)",
+                    ((warehouse, mawb, hawb, pjt_code, pjt_code, owner, owner) for mawb, hawb in keys),
                 ).rowcount
 
         return await asyncio.to_thread(run)
 
-    async def import_clearance_types(self, rows, duplicates, metadata, *, pjt_code=None, error=None):
+    async def import_clearance_types(self, rows, duplicates, metadata, *, pjt_code=None, error=None, owner=None):
         def run():
             warehouse = current_warehouse()
             with self._lock:
@@ -734,14 +736,16 @@ class SqliteStore(IdentityStore):
                         keys = json.dumps([[row[1], row[2]] for row in rows])
                         records = conn.execute(
                             """SELECT entry.mawb, entry.hawb, entry.clearance_type, entry.tglawb,
-                                      entry.nomor_aju, entry.pjt_code
+                                      entry.nomor_aju, entry.pjt_code, entry.uploaded_by
                                FROM json_each(?) AS keys JOIN clearance_type AS entry
                                  ON entry.mawb=json_extract(keys.value, '$[0]')
                                 AND entry.hawb=json_extract(keys.value, '$[1]')
                                WHERE entry.warehouse=?""",
                             (keys, warehouse),
                         )
-                        existing = {(row[0], row[1]): tuple(row)[2:] for row in records}
+                        records_by_key = {(row["mawb"], row["hawb"]): row for row in records}
+                        existing = {key: tuple(row)[2:-1] for key, row in records_by_key.items()}
+                        check_import_owner(rows, records_by_key, owner)
                     writes, audit = classify_rows(rows, duplicates, existing, pjt_code, error)
                     numbers = cn1_aju_numbers(rows, writes, existing) if error is None else {}
                     if numbers:
@@ -754,12 +758,12 @@ class SqliteStore(IdentityStore):
                         check_existing_cn1_aju(rows, numbers, matches)
                     if writes:
                         conn.executemany(
-                            """INSERT INTO clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code)
-                               VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """INSERT INTO clearance_type (warehouse, mawb, hawb, clearance_type, tglawb, nomor_aju, pjt_code, uploaded_by)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                                ON CONFLICT (warehouse, mawb, hawb) DO UPDATE SET
                                    clearance_type=excluded.clearance_type, tglawb=excluded.tglawb,
                                    nomor_aju=excluded.nomor_aju, pjt_code=excluded.pjt_code""",
-                            [(warehouse, *row) for row in writes],
+                            [(warehouse, *row, metadata[2]) for row in writes],
                         )
                     return self._write_import_audit(conn, metadata, audit, error)
 
@@ -814,15 +818,15 @@ class SqliteStore(IdentityStore):
 
         return await asyncio.to_thread(run)
 
-    async def list_labels(self, pjt_code=None):
+    async def list_labels(self, pjt_code=None, *, owner=None):
         def run():
             with self._lock:
-                conn = self._connect()
-                if pjt_code is not None:
-                    return [dict(row) for row in conn.execute(
-                        "SELECT * FROM label_print WHERE pjt_code=? ORDER BY created_at DESC, id DESC", (pjt_code,)
-                    )]
-                return [dict(row) for row in conn.execute("SELECT * FROM label_print ORDER BY created_at DESC, id DESC")]
+                rows = self._connect().execute(
+                    """SELECT * FROM label_print WHERE (? IS NULL OR pjt_code=?)
+                         AND (? IS NULL OR uploaded_by=?) ORDER BY created_at DESC, id DESC""",
+                    (pjt_code, pjt_code, owner, owner),
+                )
+                return [{key: row[key] for key in row.keys() if key != "uploaded_by"} for row in rows]
         return await asyncio.to_thread(run)
 
     async def label_mawbs(self, hawb_number: str) -> list[str]:
@@ -833,7 +837,7 @@ class SqliteStore(IdentityStore):
                 )]
         return await asyncio.to_thread(run)
 
-    async def import_labels(self, rows, pjt_code=None, *, metadata=None, error=None):
+    async def import_labels(self, rows, pjt_code=None, *, metadata=None, error=None, row_codes=None):
         def run():
             inserted = updated = 0
             with self._lock:
@@ -842,29 +846,33 @@ class SqliteStore(IdentityStore):
                     conn.execute("BEGIN IMMEDIATE")
                     writes = rows
                     if metadata is not None:
-                        existing = {}
+                        records = []
                         if error is None and rows:
                             keys = json.dumps(list({label_audit_key(row[1:]) for row in rows}))
                             records = conn.execute(
-                                """SELECT l.mawb, l.hawb, l.part, l.pcs_mawb, l.pcs_hawb, l.airlines_name, l.flight_no, l.route
+                                """SELECT l.mawb, l.hawb, l.part, l.pcs_mawb, l.pcs_hawb, l.airlines_name, l.flight_no, l.route, l.pjt_code, l.uploaded_by
                                    FROM json_each(?) AS keys JOIN label_print AS l
                                      ON l.mawb=json_extract(keys.value, '$[0]')
                                     AND l.hawb=json_extract(keys.value, '$[1]')
                                     AND l.part=json_extract(keys.value, '$[2]')
-                                   WHERE COALESCE(l.pjt_code, '')=COALESCE(?, '')""",
-                                (keys, pjt_code),
+                                   WHERE ? OR COALESCE(l.pjt_code, '')=COALESCE(?, '')""",
+                                (keys, row_codes is not None, pjt_code),
                             )
-                            existing = {tuple(row)[:3]: tuple(row)[3:] for row in records}
-                        writes, audit = classify_label_rows(rows, existing, pjt_code, error)
+                        if row_codes is None:
+                            existing = {tuple(row)[:3]: tuple(row)[3:-2] for row in records}
+                            writes, audit = classify_label_rows(rows, existing, pjt_code, error)
+                            writes = [(*row, pjt_code) for row in writes]
+                        else:
+                            writes, audit = classify_owned_label_rows(rows, records, row_codes, metadata[2], error)
                     query = """INSERT INTO label_print
-                        (mawb, pcs_mawb, hawb, pcs_hawb, part, airlines_name, flight_no, route, pjt_code)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (mawb, pcs_mawb, hawb, pcs_hawb, part, airlines_name, flight_no, route, pjt_code, uploaded_by)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT (mawb, hawb, part, COALESCE(pjt_code, '')) DO UPDATE SET
                         pcs_mawb=excluded.pcs_mawb, pcs_hawb=excluded.pcs_hawb,
                         airlines_name=excluded.airlines_name, flight_no=excluded.flight_no,
                         route=excluded.route, updated_at=CURRENT_TIMESTAMP"""
                     if metadata is not None:
-                        conn.executemany(warehouse_sql(query), [(*row, pjt_code) for row in writes])
+                        conn.executemany(warehouse_sql(query), [(*row, metadata[2]) for row in writes])
                         totals = self._write_import_audit(conn, metadata, audit, error, "label")
                         conflicts = totals["updated"] + totals["unchanged"] + totals["duplicates"]
                         return {**totals, "id": metadata[0], "imported": totals["inserted"],
@@ -874,7 +882,7 @@ class SqliteStore(IdentityStore):
                             "SELECT 1 FROM label_print WHERE mawb=? AND hawb=? AND part=? AND pjt_code IS ?",
                             (row[0], row[2], row[4], pjt_code),
                         ).fetchone()
-                        conn.execute(query, (*row, pjt_code))
+                        conn.execute(query, (*row, pjt_code, None))
                         if exists:
                             updated += 1
                         else:
@@ -882,14 +890,14 @@ class SqliteStore(IdentityStore):
             return {"imported": inserted, "updated": updated, "skipped": updated}
         return await asyncio.to_thread(run)
 
-    async def delete_labels(self, ids, pjt_code=None):
+    async def delete_labels(self, ids, pjt_code=None, *, owner=None):
         def run():
             with self._lock:
                 conn = self._connect()
                 with conn:
                     return sum(conn.execute(
-                        "DELETE FROM label_print WHERE id=? AND (? IS NULL OR pjt_code=?)",
-                        (id_, pjt_code, pjt_code),
+                        "DELETE FROM label_print WHERE id=? AND (? IS NULL OR pjt_code=?) AND (? IS NULL OR uploaded_by=?)",
+                        (id_, pjt_code, pjt_code, owner, owner),
                     ).rowcount for id_ in ids)
         return await asyncio.to_thread(run)
 
@@ -1578,6 +1586,21 @@ class SqliteStore(IdentityStore):
             with self._lock:
                 rows = self._connect().execute("SELECT id FROM parcel_identity WHERE oversized_cargo = 1")
                 return {row["id"] for row in rows}
+
+        return await asyncio.to_thread(lookup)
+
+    async def recent_monitor_captures(self, machine_id, since):
+        def lookup():
+            with self._lock:
+                return self._connect().execute(
+                    """SELECT a.hawb_number, a.part, a.total, p.id AS parcel_id, p.crop_ref, p.crop_ref_side
+                       FROM awb a JOIN parcel_identity p ON p.id=a.parcel_id
+                       WHERE a.status='PAIRED' AND julianday(a.paired_at) > julianday(?) AND p.oversized_cargo=0
+                         AND COALESCE(p.machine_id, a.machine_id, 'DEFAULT')=?
+                         AND (NULLIF(p.crop_ref, '') IS NOT NULL OR NULLIF(p.crop_ref_side, '') IS NOT NULL)
+                       ORDER BY julianday(a.paired_at) DESC, a.id DESC LIMIT 3""",
+                    (since.isoformat(), machine_id),
+                ).fetchall()
 
         return await asyncio.to_thread(lookup)
 

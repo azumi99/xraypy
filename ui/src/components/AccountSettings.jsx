@@ -2,7 +2,7 @@ import { useState } from "react";
 import TableActionButton from "./TableActionButton";
 import SettingsSection from "./SettingsSection";
 
-export default function AccountSettings({ email, onChanged }) {
+export default function AccountSettings({ email, onChanged, lockEmail = false }) {
   const [newEmail, setNewEmail] = useState(email);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -20,7 +20,7 @@ export default function AccountSettings({ email, onChanged }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          email: newEmail.trim().toLowerCase(),
+          email: lockEmail ? undefined : newEmail.trim().toLowerCase(),
           current_password: currentPassword,
           new_password: newPassword || null,
         }),
@@ -40,12 +40,12 @@ export default function AccountSettings({ email, onChanged }) {
   }
 
   return (
-    <SettingsSection title="Ganti Email dan Password">
+    <SettingsSection title={lockEmail ? "Ganti Password" : "Ganti Email dan Password"}>
       <form className="grid gap-3" onSubmit={save}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold">Email login
             <input className="field mt-1" type="email" autoComplete="username" required maxLength={254}
-              value={newEmail} onChange={(event) => setNewEmail(event.target.value)} />
+              value={newEmail} readOnly={lockEmail} onChange={(event) => setNewEmail(event.target.value)} />
           </label>
           <label className="text-xs font-bold">Password saat ini
             <input className="field mt-1" type="password" autoComplete="current-password" required maxLength={128}

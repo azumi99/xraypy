@@ -21,6 +21,7 @@ from .warehouse import current_warehouse
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/daily-report", tags=["daily-report"], dependencies=[Depends(require_operator)])
 WIB = ZoneInfo("Asia/Jakarta")
+CEISA_SUCCESS_STATUSES = {"MATCHED", "SUBMITED", "SUBMITTED"}
 COLUMNS = (
     ("date", "TANGGAL PENERBANGAN", 24),
     ("flight", "FLIGHT NO.", 16),
@@ -105,8 +106,9 @@ def summarize(groups, captures, assignments):
             else:
                 pieces_total += expected
             statuses = [(item["status_ceisa"] or "").strip().upper() for item in by_piece.values()]
-            matched += "MATCHED" in statuses
-            submitted += sum(status in ("MATCHED", "SUBMITED", "SUBMITTED") for status in statuses)
+            successful_pieces = sum(status in CEISA_SUCCESS_STATUSES for status in statuses)
+            matched += bool(successful_pieces)
+            submitted += successful_pieces
             failed += statuses.count("FAILED")
             for item in records:
                 response = dict(item).get("ceisa_response")

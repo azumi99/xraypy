@@ -11,9 +11,8 @@ import TableFilterForm from "./TableFilterForm";
 import TableWorkspace from "./TableWorkspace";
 
 const EMPTY_USER = { email: "", access: "cas", role: "operator", active: true, password: "", pjt_code: "" };
-const ROLE_TONES = { admin: "danger", operator: "info", bc: "warning", label_print: "pending", multiple_warehouse: "success" };
+const ROLE_TONES = { admin: "danger", operator: "info", bc: "warning", label_print: "pending", general_label_print: "pending", multiple_warehouse: "success" };
 const FILTER_FIELDS = [
-  ["email", "Email / Kode PJT", "text"],
   ["role", "Role", "select", [["", "Semua role"], ...Object.entries(ROLE_LABELS)]],
   ["warehouse", "Warehouse", "select", [["", "Semua warehouse"], ["cas", "CAS"], ["bgd", "BGD"]]],
   ["status", "Status", "select", [["", "Semua status"], ["active", "Aktif"], ["inactive", "Nonaktif"]]],
@@ -43,7 +42,7 @@ function UserDialog({ draft, editing, busy, error, onChange, onSubmit, onClose }
             const role = event.target.value;
             set({ role, access: role === "multiple_warehouse" ? "all" : draft.access === "all" ? "cas" : draft.access, menu_access: null });
           }}>
-            {["operator", "bc", "label_print", "multiple_warehouse"].map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
+            {["operator", "bc", "label_print", "general_label_print", "multiple_warehouse"].map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
           </select></label>
         <label className="block text-xs font-bold">Warehouse
           <select className="field mt-1" value={draft.access} disabled={draft.role === "multiple_warehouse"}
@@ -106,6 +105,7 @@ export default function UsersTab() {
   const [notice, setNotice] = useState("");
   const [filters, setFilters] = useState(EMPTY_USER_FILTERS);
   const [applied, setApplied] = useState(EMPTY_USER_FILTERS);
+  const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(AWB_PAGE_SIZES[1]);
 
@@ -118,7 +118,7 @@ export default function UsersTab() {
   };
   useEffect(() => { void load(); }, []);
 
-  const filtered = useMemo(() => filterUsers(users, applied), [users, applied]);
+  const filtered = useMemo(() => filterUsers(users, { ...applied, email: search }), [users, applied, search]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const pageUsers = filtered.slice((page - 1) * pageSize, page * pageSize);
   const activeCount = users.filter((user) => user.active).length;
@@ -165,7 +165,7 @@ export default function UsersTab() {
       <TableFilterForm fields={FILTER_FIELDS} values={filters}
         onChange={(key, value) => setFilters((current) => ({ ...current, [key]: value }))}
         onApply={() => { setApplied(filters); setPage(1); }}
-        onReset={() => { setFilters(EMPTY_USER_FILTERS); setApplied(EMPTY_USER_FILTERS); setPage(1); }} />
+        onReset={() => { setFilters(EMPTY_USER_FILTERS); setApplied(EMPTY_USER_FILTERS); setSearch(""); setPage(1); }} />
     </section>
     <section className="panel awb-table-panel w-full">
       {notice && <p role="status" className="text-ok text-sm">{notice}</p>}
@@ -176,6 +176,9 @@ export default function UsersTab() {
           onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}>
           {AWB_PAGE_SIZES.map((size) => <option key={size} value={size}>{size}</option>)}
         </select>
+        <input type="search" className="field ml-auto w-full sm:w-72" aria-label="Cari akun berdasarkan email atau kode PJT"
+          placeholder="Cari email atau kode PJT" value={search}
+          onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
       </div>
       <PaginatedTable label="Daftar akun, dapat digeser horizontal" page={Math.min(page, totalPages)} totalPages={totalPages}
         onPageChange={setPage} summary={`${filtered.length} dari ${users.length} akun`}>

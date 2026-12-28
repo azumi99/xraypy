@@ -67,7 +67,7 @@ def test_daily_report_counts_ceisa_and_selects_latest_response():
         {**capture, "part": 4, "parcel_id": 4, "status_ceisa": "FAILED", "oversized_cargo": True},
         {**capture, "part": 4, "parcel_id": 5, "status_ceisa": "SUBMITTED", "oversized_cargo": True},
     ], {})
-    assert (row["ceisa_submitted"], row["ceisa_failed"]) == (3, 1)
+    assert (row["ceisa_matched"], row["ceisa_submitted"], row["ceisa_failed"]) == (1, 3, 1)
     assert (row["awb_scan"], row["awb_unscanned"]) == (1, 1)
     assert (row["pieces_scan"], row["pieces_unscanned"], row["notes"]) == (2, 2, "Oversized")
     assert (row["ceisa_response"], row["ceisa_response_at"]) == ("Berhasil", "2026-12-01 09:00:00")
@@ -83,6 +83,11 @@ def test_daily_report_uses_photo_times_for_oversized_only():
     ], {})
     assert (row["started"], row["ended"], row["duration"]) == (start, end, 180)
     assert (row["pieces_scan"], row["pieces_unscanned"]) == (0, 2)
+
+    row, = summarize(manifest_groups([]), [
+        {**capture, "part": 1, "parcel_id": 1, "created_at": start, "status_ceisa": "SUBMITED"},
+    ], {})
+    assert row["ceisa_matched"] == 1
 
 
 async def test_daily_report_filters_by_flight_date_range_and_labels_the_export(monkeypatch):

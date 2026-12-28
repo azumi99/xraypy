@@ -505,6 +505,81 @@ def test_login_ip_limit_blocks_multiple_accounts(client):
     assert int(blocked.headers["Retry-After"]) > 0
 
 
+def test_general_label_print_scopes_data_and_imports_to_the_uploader(client, tmp_path):
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    store = SqliteStore(client.app.state.settings, tmp_path / "general-print.sqlite")
+    asyncio.run(store.initialize())
+    client.app.state.store = store
+    auth = client.app.state.auth_store
+    password = "general-test-password"
+    for account in ("one", "two"):
+        assert asyncio.run(auth.create_user(f"{account}@example.com", "cas", "general_label_print", password))
+
+    def login(account):
+        response = client.post("/api/auth/web-login", json={"email": f"{account}@example.com", "password": password})
+        assert response.status_code == 200
+        assert response.json()["user"]["role"] == "general_label_print"
+
+    def upload(path, headers, *rows):
+        workbook = Workbook()
+        workbook.active.append(headers)
+        for row in rows:
+            workbook.active.append(row)
+        with BytesIO() as contents:
+            workbook.save(contents)
+            return client.post(f"{path}/import", files={"file": ("import.xlsx", contents.getvalue())})
+
+    aju = "/api/clearance-types"
+    labels = "/api/labels"
+    aju_headers = ("MAWB", "HAWB", "Clearance Type", "Kode PJT")
+    label_headers = ("MAWB", "HAWB", "Pcs_hawb", "Kode PJT")
+    try:
+        login("one")
+        assert client.get("/api/awb").status_code == 403
+        assert client.get("/cas/settings", follow_redirects=False).status_code == 200
+        assert client.get("/api/auth/mfa").status_code == 200
+        assert client.get("/api/settings/tunnels").status_code == 403
+        assert client.post("/api/auth/credentials", json={
+            "email": "other@example.com", "current_password": password,
+        }).status_code == 403
+        assert client.get("/crops/cas/example.jpg").status_code == 403
+        for blocked in ("CN1", "on-dutty"):
+            result = upload(aju, aju_headers, ("M", "HA", "BC23", "SAL"), ("M", "HB", blocked, "ANEKS"))
+            assert result.status_code == 400 and "Baris 3" in result.json()["detail"]
+        assert client.get(aju).json() == []
+        result = upload(aju, aju_headers, ("M", "HA", "BC23", "sal"), ("M", "HB", "BC23", "aneks"))
+        assert result.status_code == 200
+        first_import = result.json()["id"]
+        result = upload(labels, label_headers, ("M", "HA", 2, "sal"), ("M", "HB", 1, "aneks"))
+        assert result.status_code == 200 and result.json()["imported"] == 3
+        first_labels = client.get(labels).json()
+        assert {row["pjt_code"] for row in first_labels} == {"SAL", "ANEKS"}
+        assert {row["pjt_code"] for row in client.get(aju).json()} == {"SAL", "ANEKS"}
+
+        login("two")
+        assert client.get(aju).json() == client.get(labels).json() == []
+        assert client.get(f"{aju}/import-history").json()["items"] == []
+        assert client.get(f"{aju}/import-history/{first_import}").json()["upload"] is None
+        assert client.get(f"{labels}/import-history").json()["items"] == []
+        assert upload(aju, aju_headers, ("M", "HA", "BC23", "ANEKS")).status_code == 409
+        assert upload(labels, label_headers, ("M", "HA", 1, "SAL")).status_code == 409
+        assert client.post(f"{labels}/delete-many", json={"ids": [row["id"] for row in first_labels]}).json() == {"deleted": 0}
+        assert client.post(f"{aju}/delete", json={"mawb": "M", "hawb": "HA"}).status_code == 404
+        assert upload(aju, aju_headers, ("M", "HC", "BC23", "SAL")).status_code == 200
+        login("one")
+        assert {row["hawb"] for row in client.get(aju).json()} == {"HA", "HB"}
+        assert client.get(labels).json() == first_labels
+        assert client.post("/api/auth/credentials", json={
+            "current_password": password, "new_password": "new-general-test-password",
+        }).status_code == 200
+        assert client.get(labels).json() == first_labels
+    finally:
+        asyncio.run(store.close())
+
+
 def test_clearance_import_rejects_duplicate_cn1_aju(client, tmp_path):
     from io import BytesIO
 

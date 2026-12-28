@@ -268,6 +268,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if user and user.get("role") == "admin":
                 if not (path.startswith("/api/auth/") or path == "/api/users" or path.startswith("/api/users/")):
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
+            if user and user.get("role") == "general_label_print" and not (
+                path.startswith("/api/auth/") or api_allowed(
+                    path, request.method, set(allowed_menus(user)) - {"/settings"},
+                )
+            ):
+                return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and user.get("role") == "label_print":
                 if not path.startswith("/api/auth/") and not (
                     granted_read_allowed(path, request.method, user)
@@ -286,7 +292,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     or path in {"/api/awb", "/api/awb/table", "/api/awb/table-suggestions", "/api/awb/rescans", "/api/awb/machines",
                                 "/api/session/state", "/api/session/batches",
                                 "/api/sync/status", "/api/sync/photo", "/api/labels", "/api/labels/template"}
-                    or (path in ("/api/awb/waiting", "/api/live-monitor/machines") and "/live" in allowed_menus(user))
+                    or (path in ("/api/awb/waiting", "/api/live-monitor/machines", "/api/live-monitor/recent-captures")
+                        and "/live" in allowed_menus(user))
                     or re.fullmatch(r"/api/awb/[0-9]+(?:/manifest)?", path)
                 )
                 allowed_post = request.method == "POST" and (
@@ -348,9 +355,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def change_credentials(request: Request, body: AccountCredentials):
         claims = session_claims(request)
         user = await current_session_user(request, claims)
-        if not user or user["role"] not in ("operator", "pjt_label_print", "bc") or "/settings" not in allowed_menus(user):
+        if not user or user["role"] not in ("operator", "pjt_label_print", "general_label_print", "bc") or "/settings" not in allowed_menus(user):
             raise HTTPException(403, "Akses pengaturan akun tidak tersedia.")
         email = body.email or user["email"]
+        if user["role"] == "general_label_print" and email != user["email"]:
+            raise HTTPException(403, "Email login digunakan untuk mengaitkan data unggahan akun ini.")
         if email == user["email"] and not body.new_password:
             raise HTTPException(400, "Isi email baru atau password baru.")
         wait = credentials_limiter.retry_after(request.client.host if request.client else "unknown", user["email"])
@@ -552,12 +561,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     return RedirectResponse(target, headers={"Cache-Control": "no-store"})
                 return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
         if user and page.split("/", 1)[0] in ("users", "clearance-import-history", "label-import-history", "whatsapp"):
-            target = "/labels" if user.get("role") == "label_print" else "/dashboard"
+            target = "/labels" if user.get("role") in ("label_print", "general_label_print") else "/dashboard"
             return RedirectResponse(f"/{user['access']}{target}", headers={"Cache-Control": "no-store"})
-        if user and user.get("role") == "label_print" and full_path not in (
+        if user and user.get("role") in ("label_print", "general_label_print") and full_path not in (
             f"{user['access']}/labels", f"{user['access']}/labels/guide", f"{user['access']}/clearance-type",
         ):
-            if not (account and account["role"] == "pjt_label_print" and full_path == f"{user['access']}/settings"):
+            if not (account and account["role"] in ("pjt_label_print", "general_label_print") and full_path == f"{user['access']}/settings"):
                 return RedirectResponse(f"/{user['access']}/labels", headers={"Cache-Control": "no-store"})
         if user and user.get("role") == "bc" and not re.fullmatch(r"dashboard|live|awb(?:/[0-9]+)?|matrix|settings|labels(?:/guide)?", page):
             return RedirectResponse(f"/{user['access']}/dashboard", headers={"Cache-Control": "no-store"})

@@ -2,7 +2,7 @@ import { StatusBadge } from "./Badge";
 import { formatTableDateTime } from "../tableDates";
 import TableFilterForm from "./TableFilterForm";
 import PaginatedTable from "./PaginatedTable";
-import AwbPieceCells, { AWB_PAGE_SIZES, CEISA_TIME_COLUMN, awbPieceColumns, captureTimestamp } from "./AwbPieceCells";
+import AwbPieceCells, { AWB_PAGE_SIZES, AWB_PJT_CODE_COLUMN, CEISA_TIME_COLUMN, awbPieceColumns, captureTimestamp } from "./AwbPieceCells";
 import { useCallback, useEffect, useRef, useState } from "react";
 import api, { del } from "../api";
 import { TrashIcon } from "../icons";
@@ -294,7 +294,7 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
         recordLabel="AWB" recordCount={result?.data.record_count ?? 0}
         groupCount={grouped ? result?.data.row_count ?? 0 : undefined}>
         <thead>
-          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>BC11</th><th>{labels.clearanceType}</th><th>{labels.pjtCode}</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
+          {grouped ? <tr><th>#</th><th>MAWB</th><th>HAWB</th><th>BC11</th><th>{labels.clearanceType}</th><th>{warehouse === "bgd" ? labels.pjtCode : AWB_PJT_CODE_COLUMN}</th><th>Origin</th><th>Destination</th><th>Pieces</th><th>Status</th><th>Waktu X-ray (WIB)</th><th>STATUS CEISA</th><th>CEISA Response</th><th>{CEISA_TIME_COLUMN}</th></tr> :
           <tr>{pieceColumns.map((label) => <th key={label}>{label}</th>)}</tr>}
         </thead>
         <tbody>
