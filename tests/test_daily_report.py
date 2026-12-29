@@ -39,7 +39,7 @@ async def test_daily_report_reconciles_captures_and_exports_typed_values(store, 
 
     workbook = load_workbook(BytesIO(make_excel([row], report_date)))
     sheet = workbook["Rekapitulasi Harian"]
-    assert sheet.max_column == 19
+    assert sheet.max_column == 18
     assert sheet["B6"].value == datetime(2026, 12, 1)
     assert sheet["C6"].value == "=TEST" and sheet["C6"].data_type == "s"
     assert sheet["D6"].value == "000123"
@@ -67,7 +67,7 @@ def test_daily_report_counts_ceisa_and_selects_latest_response():
         {**capture, "part": 4, "parcel_id": 4, "status_ceisa": "FAILED", "oversized_cargo": True},
         {**capture, "part": 4, "parcel_id": 5, "status_ceisa": "SUBMITTED", "oversized_cargo": True},
     ], {})
-    assert (row["ceisa_matched"], row["ceisa_submitted"], row["ceisa_failed"]) == (1, 3, 1)
+    assert (row["ceisa_matched"], row["ceisa_failed"]) == (3, 1)  # pieces, not AWBs
     assert (row["awb_scan"], row["awb_unscanned"]) == (1, 1)
     assert (row["pieces_scan"], row["pieces_unscanned"], row["notes"]) == (2, 2, "Oversized")
     assert (row["ceisa_response"], row["ceisa_response_at"]) == ("Berhasil", "2026-12-01 09:00:00")

@@ -20,7 +20,7 @@ const COLUMNS = [
   ["awb_unscanned", "Jumlah AWB (Tidak Scan)"], ["pieces_unscanned", "Jumlah Koli (Tidak Scan)"],
   ["ceisa_matched", "Jumlah CEISA Matched"], ["started", "Waktu Mulai (WIB)"], ["ended", "Waktu Akhir (WIB)"],
   ["duration", "Durasi"], ["notes", "Keterangan Tidak X-ray"],
-  ["ceisa_submitted", "Koli CEISA Berhasil"], ["ceisa_failed", "Koli CEISA Gagal"],
+  ["ceisa_failed", "Koli CEISA Gagal"],
   ["ceisa_response", "Respons CEISA Terakhir"], ["ceisa_response_at", "Waktu Respons CEISA"],
 ];
 

@@ -37,7 +37,6 @@ COLUMNS = (
     ("ended", "WAKTU AKHIR", 23),
     ("duration", "DURASI", 15),
     ("notes", "KETERANGAN TIDAK XRAY", 32),
-    ("ceisa_submitted", "KOLI CEISA BERHASIL", 24),
     ("ceisa_failed", "KOLI CEISA GAGAL", 22),
     ("ceisa_response", "RESPONS CEISA TERAKHIR", 44),
     ("ceisa_response_at", "WAKTU RESPONS CEISA", 24),
@@ -87,7 +86,7 @@ def summarize(groups, captures, assignments):
         awb_scan = awb_unscanned = pieces_scan = pieces_total = pieces_unscanned = matched = 0
         complete_quantities = True
         first = last = None
-        submitted = failed = 0
+        failed = 0
         latest_response = None
         for pair, expected in manifest.items():
             records = by_pair[key, pair]
@@ -106,9 +105,7 @@ def summarize(groups, captures, assignments):
             else:
                 pieces_total += expected
             statuses = [(item["status_ceisa"] or "").strip().upper() for item in by_piece.values()]
-            successful_pieces = sum(status in CEISA_SUCCESS_STATUSES for status in statuses)
-            matched += bool(successful_pieces)
-            submitted += successful_pieces
+            matched += sum(status in CEISA_SUCCESS_STATUSES for status in statuses)  # pieces, not AWBs
             failed += statuses.count("FAILED")
             for item in records:
                 response = dict(item).get("ceisa_response")
@@ -134,7 +131,7 @@ def summarize(groups, captures, assignments):
             "pieces_total": pieces_total if complete_quantities else None,
             "pieces_unscanned": pieces_unscanned,
             "pieces_scan": pieces_scan, "ceisa_matched": matched, "started": first, "ended": last,
-            "ceisa_submitted": submitted, "ceisa_failed": failed,
+            "ceisa_failed": failed,
             "ceisa_response": latest_response[1] if latest_response else None,
             "ceisa_response_at": latest_response[2] if latest_response else None,
             "duration": int((last - first).total_seconds()) if first is not None else None,
