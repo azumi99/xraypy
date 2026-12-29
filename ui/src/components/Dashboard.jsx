@@ -206,7 +206,7 @@ function Funnel({ funnel, onOpen }) {
       <FunnelRow label="CEISA selesai" value={funnel.ceisa_done} total={total}
         note={`${formatNumber(funnel.ceisa_done_submitted)} submited · ${formatNumber(funnel.ceisa_done_matched)} matched`} />
       <FunnelRow label="Belum submit" value={funnel.ceisa_waiting_submit} total={total} tone="warning" sub
-        note="CN1/ON DUTY sudah matched" />
+        note="CN/ON DUTY sudah matched" />
     </ol>
     <div className="dashboard-funnel-stats">
       <FunnelStat label="belum diproses CEISA" value={funnel.ceisa_queued} tone="warning"
@@ -214,7 +214,7 @@ function Funnel({ funnel, onOpen }) {
       <FunnelStat label="CEISA gagal" value={funnel.ceisa_failed} tone="danger"
         open={openCeisa && (() => openCeisa("FAILED"))} />
     </div>
-    <p className="dashboard-funnel-rule">CN1 dan ON DUTY selesai saat SUBMITED; tipe lain saat MATCHED.</p>
+    <p className="dashboard-funnel-rule">CN dan ON DUTY selesai saat SUBMITED; tipe lain saat MATCHED.</p>
   </Panel>;
 }
 

@@ -1,7 +1,6 @@
 """Warehouse-scoped Clearance Type import and listing."""
 
 import asyncio
-import re
 from datetime import UTC, datetime
 from io import BytesIO
 from typing import Annotated
@@ -16,6 +15,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 from pydantic import BaseModel
 
 from .clearance_audit import ExcelImportHistoryQuery, import_metadata
+from .dashboard import submits_to_ceisa
 from .labels import parse_workbook
 from .pjt import normalize_pjt_code
 from .security import identity, upload_owner
@@ -193,7 +193,7 @@ async def import_clearance_types(request: Request, file: UploadFile):
         rows, duplicates = await asyncio.to_thread(parse_workbook, data, _parse_rows)
         if owner is not None:
             for number, _, _, kind, _, _, pjt in [*rows, *duplicates]:
-                if re.sub(r"[\s_-]+", "", kind).upper() in {"CN1", "ONDUTY", "ONDUTTY", "CNDUTY", "CNDUTTY"}:
+                if submits_to_ceisa([kind]):  # any CN type or ON DUTY
                     raise ValueError(f"Baris {number}: clearance type {kind} tidak diizinkan untuk Print Label Umum.")
                 if not pjt:
                     raise ValueError(f"Baris {number}: kode PJT wajib diisi.")

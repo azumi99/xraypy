@@ -546,7 +546,7 @@ def test_general_label_print_scopes_data_and_imports_to_the_uploader(client, tmp
             "email": "other@example.com", "current_password": password,
         }).status_code == 403
         assert client.get("/crops/cas/example.jpg").status_code == 403
-        for blocked in ("CN1", "on-dutty"):
+        for blocked in ("CN1", "CN5", "cn 10", "on-dutty"):
             result = upload(aju, aju_headers, ("M", "HA", "BC23", "SAL"), ("M", "HB", blocked, "ANEKS"))
             assert result.status_code == 400 and "Baris 3" in result.json()["detail"]
         assert client.get(aju).json() == []
