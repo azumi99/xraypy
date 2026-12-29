@@ -228,11 +228,16 @@ async def watch_frames(ws: WebSocket, machine_id: MachineId, view: View, mode: L
         await ws.close(code=1001)
 
 
+def can_read(user) -> bool:
+    """Live Monitor data for its viewers, and for admins trying the API reference."""
+    return bool(user) and (user["role"] == "admin" or "/live" in allowed_menus(user))
+
+
 @router.get("/machines")
 async def live_machines(request: Request):
     """Machines of the viewer's warehouse with their stream and queue state."""
     user = await current_session_user(request, session_claims(request))
-    if not user or "/live" not in allowed_menus(user):
+    if not can_read(user):
         raise HTTPException(403, "Live Monitor access required")
     warehouse = user["access"]
     state = request.app.state
@@ -263,7 +268,7 @@ async def live_machines(request: Request):
 @router.get("/recent-captures")
 async def recent_captures(request: Request, machine: MachineId):
     user = await current_session_user(request, session_claims(request))
-    if not user or "/live" not in allowed_menus(user):
+    if not can_read(user):
         raise HTTPException(403, "Live Monitor access required")
     state = request.app.state
     if state.settings.live_mirror.mode != "monitor":

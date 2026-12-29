@@ -419,7 +419,7 @@ def test_global_admin_manages_users_and_invalidates_previous_sessions(client):
     credentials = {"email": settings.admin_email, "password": settings.admin_password}
     assert client.post("/api/auth/login", json=credentials).status_code == 403
     assert client.post("/api/auth/web-login", json=credentials).json()["user"]["role"] == "admin"
-    assert client.get("/api/awb").status_code == 403
+    assert client.post("/api/awb", json={}).status_code == 403
     assert client.get("/dashboard", follow_redirects=False).headers["location"] == "/users"
     assert client.get("/bgd/users", follow_redirects=False).headers["location"] == "/users"
     assert client.get("/cas/clearance-import-history", follow_redirects=False).headers["location"] == "/clearance-import-history"

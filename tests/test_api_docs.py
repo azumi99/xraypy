@@ -45,6 +45,34 @@ def test_api_reference_is_for_admins_only(client):
 def test_admin_settings_page_does_not_open_warehouse_settings(client):
     login(client, "admin@example.test")
     assert client.get("/settings").status_code != 307
+    assert client.put("/api/settings/xray-machine", json={}).status_code == 403
+
+
+def test_admin_reads_every_api_but_changes_only_accounts(client):
+    login(client, "admin@example.test")
+    schema = client.get("/openapi.json").json()
+    assert "data asli" in schema["info"]["description"]
+    client = TestClient(client.app, base_url="https://testserver", cookies=client.cookies,
+                        follow_redirects=False, raise_server_exceptions=False)
+    denied, open_writes = [], []
+    for path, methods in schema["paths"].items():
+        if path == "/api/sync/photos" or path.startswith(("/api/auth", "/api/users")):
+            continue  # site-token API, and the two groups an admin already manages
+        url = path.replace("{", "").replace("}", "")
+        for method in methods:
+            forbidden = client.request(method, url).status_code == 403
+            if method == "get" and forbidden:
+                denied.append(path)
+            elif method != "get" and not forbidden:
+                open_writes.append((method, path))
+    assert denied == []
+    assert open_writes == []
+    assert client.get("/crops/seq_1_top.png").status_code == 403
+
+
+def test_reading_stays_limited_for_other_roles(client):
+    login(client, "bc-cas@paratekno.com")
+    assert client.get("/api/users").status_code == 403
     assert client.get("/api/settings/xray-machine").status_code == 403
 
 

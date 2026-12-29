@@ -269,7 +269,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if monitor and user:
                 user["live_monitor"] = True
             if user and user.get("role") == "admin":
-                if not (path.startswith("/api/auth/") or path == "/api/users" or path.startswith("/api/users/")):
+                # Admins may read every API (used from the API reference) but only change accounts.
+                reading = request.method in ("GET", "HEAD") and path.startswith("/api/")
+                if not (reading or path.startswith("/api/auth/") or path == "/api/users" or path.startswith("/api/users/")):
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and user.get("role") == "general_label_print" and not (
                 path.startswith("/api/auth/") or api_allowed(
@@ -286,7 +288,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         and request.state.label_pjt_code)
                 ):
                     return JSONResponse({"detail": "forbidden"}, status_code=403)
-            if user and path.startswith("/api/notifications") and "/awb" not in allowed_menus(user):
+            if (user and user.get("role") != "admin" and path.startswith("/api/notifications")
+                and "/awb" not in allowed_menus(user)):
                 return JSONResponse({"detail": "forbidden"}, status_code=403)
             if user and user.get("role") == "bc":
                 auth_path = path.startswith("/api/auth/")
