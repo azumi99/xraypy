@@ -373,26 +373,42 @@ async def fetch_manifest_quantities(warehouse, pairs):
         return None
 
 
-def _captured_flight_manifest(warehouse, pairs):
-    _, awbs, flights, _ = _awb_source(warehouse)
-
-    def lookup(cursor, columns, keys):
-        return _lookup_rows(cursor, warehouse, columns, keys)
-
-    selected_pairs = set(pairs)
+def _newest_flights(cursor, warehouse, pairs):
+    """Flight of each (MAWB, HAWB) according to its newest manifest row."""
+    _, awbs, _, _ = _awb_source(warehouse)
+    selected = set(pairs)
     assigned = {}
+    for start in range(0, len(pairs), 250):
+        for row in _lookup_rows(cursor, warehouse, awbs, pairs[start:start + 250]):
+            pair = manifest_pair(row)
+            if pair in selected:
+                assigned.setdefault(pair, manifest_flight(row))
+    return assigned
+
+
+def _manifest_flights(warehouse, pairs):
+    conn = _connect(warehouse)
+    try:
+        with conn.cursor() as cursor:
+            return _newest_flights(cursor, warehouse, pairs)
+    finally:
+        conn.close()
+
+
+async def fetch_manifest_flights(warehouse, pairs):
+    return await asyncio.to_thread(_manifest_flights, warehouse, pairs)
+
+
+def _captured_flight_manifest(warehouse, pairs):
+    _, _, flights, _ = _awb_source(warehouse)
     manifest_rows = []
     conn = _connect(warehouse)
     try:
         with conn.cursor() as cursor:
-            for start in range(0, len(pairs), 250):
-                for row in lookup(cursor, awbs, pairs[start:start + 250]):
-                    pair = manifest_pair(row)
-                    if pair in selected_pairs:
-                        assigned.setdefault(pair, manifest_flight(row))
+            assigned = _newest_flights(cursor, warehouse, pairs)
             flight_keys = sorted({key for key in assigned.values() if key[0]})
             for start in range(0, len(flight_keys), 100):
-                manifest_rows.extend(lookup(cursor, flights, flight_keys[start:start + 100]))
+                manifest_rows.extend(_lookup_rows(cursor, warehouse, flights, flight_keys[start:start + 100]))
     finally:
         conn.close()
     return assigned, manifest_rows

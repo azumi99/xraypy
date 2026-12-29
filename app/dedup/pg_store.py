@@ -954,6 +954,16 @@ class PgVectorStore(IdentityStore):
             start, end,
         )
 
+    async def awb_piece_counts(self, mawbs):
+        """Pieces held in the AWB table per (MAWB, HAWB), whether scanned or still waiting."""
+        return await self._run(
+            """SELECT TRIM(awb_number) AS mawb, TRIM(hawb_number) AS hawb,
+                      COUNT(DISTINCT part) + SUM(CASE WHEN part IS NULL THEN 1 ELSE 0 END) AS pieces
+               FROM cv.awb WHERE TRIM(awb_number) = ANY($1::text[]) AND TRIM(hawb_number) <> ''
+               GROUP BY TRIM(awb_number), TRIM(hawb_number)""",
+            mawbs,
+        )
+
     async def awb_table_page(self, **options):
         query, params = page_query(postgres=True, warehouse=current_warehouse(), **options)
         rows = await self._run(query, *params)

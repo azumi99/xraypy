@@ -2,7 +2,7 @@ import json
 from datetime import UTC, datetime
 
 from app import ceisa_response
-from app.daily_report import manifest_groups, summarize
+from app.daily_report import summarize
 
 # Reported from production: a FAILED upload attempt followed by the CEISA status history.
 HISTORY_WITH_FAILURE = [
@@ -41,7 +41,7 @@ def test_cn1_message_plain_text_and_empty_responses():
 
 def test_daily_report_parses_ceisa_history():
     capture = {"mawb": "M1", "hawb": "H1", "created_at": datetime(2026, 12, 14, tzinfo=UTC)}
-    row, = summarize(manifest_groups([]), [
+    row, = summarize({}, [
         {**capture, "part": 1, "parcel_id": 1, "status_ceisa": "MATCHED", "ceisa_response": json.dumps(HISTORY_WITH_FAILURE)},
         {**capture, "part": 2, "parcel_id": 2, "status_ceisa": "SUBMITED",
          "ceisa_response": '{"timestamp":"2026-12-14 09:00:00","message":"Berhasil"}'},

@@ -1619,6 +1619,19 @@ class SqliteStore(IdentityStore):
                 ).fetchall()
         return await asyncio.to_thread(lookup)
 
+    async def awb_piece_counts(self, mawbs):
+        """Pieces held in the AWB table per (MAWB, HAWB), whether scanned or still waiting."""
+        def lookup():
+            with self._lock:
+                return self._connect().execute(
+                    """SELECT TRIM(awb_number) AS mawb, TRIM(hawb_number) AS hawb,
+                              COUNT(DISTINCT part) + SUM(CASE WHEN part IS NULL THEN 1 ELSE 0 END) AS pieces
+                       FROM awb WHERE TRIM(awb_number) IN (SELECT value FROM json_each(?)) AND TRIM(hawb_number) <> ''
+                       GROUP BY TRIM(awb_number), TRIM(hawb_number)""",
+                    (json.dumps(mawbs),),
+                ).fetchall()
+        return await asyncio.to_thread(lookup)
+
     async def awb_table_page(self, **options):
         query, params = page_query(postgres=False, warehouse=current_warehouse(), **options)
 

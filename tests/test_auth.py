@@ -963,8 +963,17 @@ def test_daily_report_and_export_use_authenticated_warehouse(client, monkeypatch
         assert end.astimezone(timezone.utc).isoformat() == "2026-12-02T17:00:00+00:00"
         return [first, {**first, "part": 2, "parcel_id": 2, "created_at": boundary}]
 
+    async def pieces(mawbs):
+        assert mawbs == ["M1"]
+        return [{"mawb": "M1", "hawb": hawb, "pieces": count} for hawb, count in (("H1", 2), ("H3", 1), ("H9", 5))]
+
+    async def newest_flights(warehouse, pairs):
+        assert warehouse == "cas" and pairs == [("M1", "H3"), ("M1", "H9")]
+        return {("M1", "H3"): ("2026-11-30", "FL1", "001"), ("M1", "H9"): ("2026-11-29", "FL0", "000")}
+
     monkeypatch.setattr(module, "fetch_captured_flight_manifest", manifest)
-    client.app.state.store = SimpleNamespace(daily_xray_captures=captures)
+    monkeypatch.setattr(module, "fetch_manifest_flights", newest_flights)
+    client.app.state.store = SimpleNamespace(daily_xray_captures=captures, awb_piece_counts=pieces)
     assert client.post("/api/auth/web-login", json={"email": "cas@paratekno.com", "password": "admin123"}).status_code == 200
     missing = client.get("/api/daily-report/missing")
     assert missing.status_code == 404
@@ -973,6 +982,8 @@ def test_daily_report_and_export_use_authenticated_warehouse(client, monkeypatch
     assert response.status_code == 200
     row, = response.json()["items"]
     assert row["awb_unscanned"] == 0 and row["date"] == "2026-11-30"
+    # Totals come from the AWB table: manifest-only H2 and H9 of another flight are not counted.
+    assert (row["awb_total"], row["pieces_total"]) == (1, 3)
     exported = client.get("/api/daily-report/export?capture_date=2026-12-01")
     assert exported.status_code == 200
     with BytesIO(exported.content) as content:

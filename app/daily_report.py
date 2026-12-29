@@ -4,7 +4,6 @@ import asyncio
 import logging
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from zoneinfo import ZoneInfo
 
@@ -14,7 +13,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from . import ceisa_response
-from .awb.manifest import fetch_captured_flight_manifest, manifest_flight, manifest_pair
+from .awb.manifest import fetch_captured_flight_manifest, fetch_manifest_flights, manifest_pair
 from .security import require_operator
 from .warehouse import current_warehouse
 
@@ -44,67 +43,59 @@ COLUMNS = (
 )
 
 
-def manifest_groups(rows):
-    groups = defaultdict(dict)
-    for row in rows:
-        pair = manifest_pair(row)
-        if not all(pair):
-            continue
-        key = manifest_flight(row)
-        try:
-            quantity = Decimal(str(row["quantity"]))
-            expected = int(quantity) if quantity.is_finite() and quantity >= 0 and quantity == quantity.to_integral_value() else None
-        except InvalidOperation:
-            expected = None
-        groups[key].setdefault(pair, expected)
-    return groups
-
-
 def capture_timestamp(value):
     if isinstance(value, str):
         value = datetime.fromisoformat(value)
     return (value if value.tzinfo else value.replace(tzinfo=UTC)).astimezone(WIB)
 
 
-def summarize(groups, captures, assignments):
+def summarize(pieces, captures, assignments):
+    """One row per captured flight. `pieces` is the AWB table's piece count per (MAWB, HAWB) and supplies the
+    totals; `assignments` gives each pair's flight, the only thing taken from the manifest.
+    An AWB here is a MAWB; the HAWBs (house BLs) under it are not counted separately."""
+    def flight_of(pair):
+        key = assignments.get(pair)
+        return key if key and key[0] else ("", "", "")
+
     by_pair = defaultdict(list)
     for capture in captures:
-        pair = manifest_pair(capture)
-        key = assignments.get(pair)
-        if key is None or pair not in groups.get(key, {}):
-            key = ("", "", "")
-            groups[key].setdefault(pair, None)
-        by_pair[key, pair].append(capture)
+        by_pair[manifest_pair(capture)].append(capture)
+    groups = defaultdict(set)
+    for pair in by_pair:
+        groups[flight_of(pair)].add(pair)
+    for pair in pieces:
+        key = flight_of(pair)
+        if key[0] and key in groups:
+            groups[key].add(pair)
 
     rows = []
-    for key, manifest in sorted(groups.items()):
+    for key, pairs in sorted(groups.items()):
         raw_date, flight, bc11 = key
         try:
             flight_date = date.fromisoformat(raw_date)
         except ValueError:
             flight_date = None
         known_manifest = bool(raw_date)
-        awb_scan = awb_unscanned = pieces_scan = pieces_total = pieces_unscanned = matched = 0
-        complete_quantities = True
+        scanned_mawbs, oversized_mawbs = set(), set()
+        pieces_scan = pieces_total = pieces_unscanned = matched = 0
         first = last = None
         failed = 0
         latest_response = None
-        for pair, expected in manifest.items():
-            records = by_pair[key, pair]
+        for pair in sorted(pairs):
+            records = by_pair.get(pair, [])
             by_piece = {
                 ("part", item["part"]) if item["part"] is not None else ("parcel", item["parcel_id"]): item
                 for item in sorted(records, key=lambda item: item["parcel_id"])
             }
             oversized = sum(bool(dict(item).get("oversized_cargo")) for item in by_piece.values())
             scanned = len(by_piece) - oversized
-            awb_scan += bool(scanned)
-            awb_unscanned += bool(oversized)
+            if scanned:
+                scanned_mawbs.add(pair[0])
+            if oversized:
+                oversized_mawbs.add(pair[0])
             pieces_scan += scanned
             pieces_unscanned += oversized
-            if expected is None:
-                complete_quantities = False
-            else:
-                pieces_total += expected
+            pieces_total += max(pieces.get(pair, 0), len(by_piece))
             statuses = [(item["status_ceisa"] or "").strip().upper() for item in by_piece.values()]
             matched += sum(status in CEISA_SUCCESS_STATUSES for status in statuses)  # pieces, not AWBs
             failed += statuses.count("FAILED")
@@ -127,9 +118,9 @@ def summarize(groups, captures, assignments):
                 last = timestamp if last is None else max(last, timestamp)
         rows.append({
             "date": flight_date, "flight": flight or ("Manifest belum tersedia" if not known_manifest else ""), "bc11": bc11,
-            "awb_total": len(manifest) if known_manifest else None, "awb_scan": awb_scan,
-            "awb_unscanned": awb_unscanned,
-            "pieces_total": pieces_total if complete_quantities else None,
+            "awb_total": len({mawb for mawb, _ in pairs}), "awb_scan": len(scanned_mawbs),
+            "awb_unscanned": len(oversized_mawbs),
+            "pieces_total": pieces_total,
             "pieces_unscanned": pieces_unscanned,
             "pieces_scan": pieces_scan, "ceisa_matched": matched, "started": first, "ended": last,
             "ceisa_submitted": matched, "ceisa_failed": failed,  # same count as ceisa_matched, by request
@@ -141,16 +132,13 @@ def summarize(groups, captures, assignments):
     return rows
 
 
-def summarize_by_day(source, captures, assignments):
-    groups = manifest_groups(source)
+def summarize_by_day(pieces, captures, assignments):
     days = defaultdict(list)
     for capture in captures:
         days[capture_timestamp(capture["created_at"]).date()].append(capture)
     rows = []
     for day, day_captures in sorted(days.items()):
-        flight_keys = {assignments.get(manifest_pair(capture)) for capture in day_captures}
-        day_groups = defaultdict(dict, {key: groups[key] for key in flight_keys if key in groups})
-        rows.extend({"capture_date": day, **row} for row in summarize(day_groups, day_captures, assignments))
+        rows.extend({"capture_date": day, **row} for row in summarize(pieces, day_captures, assignments))
     return rows
 
 
@@ -194,19 +182,30 @@ def flight_period(flight_from, flight_to):
 async def _report(request, capture_from: date, capture_to: date, flights: tuple[date, date] | None = None):
     start = datetime.combine(capture_from, datetime.min.time(), WIB)
     end = datetime.combine(capture_to + timedelta(days=1), datetime.min.time(), WIB)
-    captures = await request.app.state.store.daily_xray_captures(start, end)
+    store = request.app.state.store
+    captures = await store.daily_xray_captures(start, end)
     pairs = sorted({manifest_pair(row) for row in captures})
     if not pairs:
         return {"items": [], "warning": None}
     warehouse = current_warehouse()
     warning = None
+    mawbs = {mawb for mawb, _ in pairs}
     try:
         assignments, source = await fetch_captured_flight_manifest(warehouse, pairs)
+        mawbs |= {manifest_pair(row)[0] for row in source} - {""}
     except Exception:
         logger.warning("daily report manifest unavailable for %s", warehouse, exc_info=True)
         warning = "Manifest sedang tidak dapat diakses. Rekap hanya menampilkan hasil capture X-ray."
-        assignments, source = {}, []
-    rows = await asyncio.to_thread(summarize_by_day, source, captures, assignments)
+        assignments = {}
+    pieces = {manifest_pair(row): int(row["pieces"]) for row in await store.awb_piece_counts(sorted(mawbs))}
+    others = sorted(set(pieces) - set(assignments))
+    if assignments and others:
+        try:
+            assignments = {**await fetch_manifest_flights(warehouse, others), **assignments}
+        except Exception:
+            logger.warning("daily report flights unavailable for %s", warehouse, exc_info=True)
+            warning = "Manifest sedang tidak dapat diakses. AWB yang belum di-capture mungkin tidak masuk Total."
+    rows = await asyncio.to_thread(summarize_by_day, pieces, captures, assignments)
     if flights is not None:
         rows = [row for row in rows if row["date"] is not None and flights[0] <= row["date"] <= flights[1]]
     return {"items": rows, "warning": warning}
