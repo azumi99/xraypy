@@ -25,6 +25,7 @@ import { isRescanEvent } from "./awbEvents";
 import SettingsTab from "./components/SettingsTab";
 import MfaSettings from "./components/MfaSettings";
 import AccountSettings from "./components/AccountSettings";
+import ApiDocsSettings from "./components/ApiDocsSettings";
 import UsersTab from "./components/UsersTab";
 import WhatsAppTab from "./components/WhatsAppTab";
 import ExcelImportHistory from "./components/ExcelImportHistory";
@@ -594,7 +595,8 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
           {admin && excelImportPaths.includes(activePath) &&
             <ExcelImportHistory key={activePath} global importId={importDetailId} labelImport={activePath === "/label-import-history"}
               onOpenDetail={(id) => navigate(id ? `${activePath}/detail/${id}` : activePath)} />}
-          {activePath === "/settings" && <div className="settings-page">
+          {admin && activePath === "/settings" && <div className="settings-page"><ApiDocsSettings /></div>}
+          {!admin && activePath === "/settings" && <div className="settings-page">
             {!printOnly && !readOnly && <header className="settings-heading">
               <p>Warehouse <strong>{user.access.toUpperCase()}</strong></p>
               <span className="settings-refresh">Diperbarui setiap 5 detik</span>

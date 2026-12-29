@@ -53,6 +53,7 @@ from .security import (
     session_claims,
     warehouse_user,
 )
+from .security_headers import add_security_headers
 from .sources import SourceManager
 from .warehouse import warehouse_context
 from .whatsapp import NeonizeSender, WhatsAppRepository, WhatsAppService, whatsapp_enabled
@@ -224,7 +225,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with manifest_tunnels(), db_tunnel(settings), backend_lifespan(app):
             yield
 
-    app = FastAPI(title="cv-service", version="0.1.0", lifespan=lifespan)
+    # The API reference is served by app/api_docs.py to administrators only.
+    app = FastAPI(title="cv-service", version="0.1.0", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.host_machine_defaults = HostMachineDefaults(settings.sqlite_path)
     app.state.revoked_jtis: set[str] = set()
@@ -330,6 +333,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                         samesite="strict", secure=request.url.scheme == "https", path="/")
                 return response
         return await call_next(request)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        # Registered last, so it also covers responses the access check above returns early.
+        return add_security_headers(await call_next(request), https=request.url.scheme == "https")
 
     @app.get("/api/auth/session")
     async def auth_session(request: Request):
@@ -454,10 +462,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict", secure=request.url.scheme == "https")
         return response
 
+    from .api_docs import router as api_docs_router
     from .daily_report import router as daily_report_router
     from .dashboard import router as dashboard_router
     from .users import router as users_router
     from .live_monitor import router as live_monitor_router
+    app.include_router(api_docs_router)
     app.include_router(whatsapp_router, prefix="/api")
     app.include_router(users_router, prefix="/api")
     app.include_router(mfa_router, prefix="/api")

@@ -3,7 +3,7 @@
 import re
 
 ROLE_MENUS = {
-    "admin": ("/users", "/clearance-import-history", "/label-import-history", "/whatsapp"),
+    "admin": ("/users", "/clearance-import-history", "/label-import-history", "/whatsapp", "/settings"),
     "operator": ("/dashboard", "/live", "/awb", "/matrix", "/daily-report", "/labels", "/clearance-type", "/settings"),
     "bc": ("/dashboard", "/live", "/awb", "/matrix", "/labels", "/settings"),
     "label_print": ("/labels", "/clearance-type"),

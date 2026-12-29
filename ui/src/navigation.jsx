@@ -13,7 +13,7 @@ const TABS = [
   { path: "/clearance-import-history", roles: ["admin"], label: "Riwayat Upload AJU", icon: <ClearanceIcon /> },
   { path: "/label-import-history", roles: ["admin"], label: "Riwayat Import Print Label", icon: <PrinterIcon /> },
   { path: "/whatsapp", roles: ["admin"], label: "Notifikasi WhatsApp", icon: <BellIcon /> },
-  { path: "/settings", roles: ["operator", "bc", "general_label_print"], label: "Setting", icon: <SettingsIcon /> },
+  { path: "/settings", roles: ["admin", "operator", "bc", "general_label_print"], label: "Setting", icon: <SettingsIcon /> },
 ];
 
 export const PAGE_TITLES = Object.fromEntries(TABS.map(({ path, label }) => [path, label]));
