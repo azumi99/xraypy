@@ -155,36 +155,41 @@ export default function ScanQueue({ warehouse, machineId, onEvent, connected, wa
       </div>
       <p className="muted text-xs mt-2 mb-4">AWB diproses sesuai urutan antrean.</p>
       {waitingError && <p role="alert" className="source-error mb-3">Antrean AWB gagal dimuat. Data mungkin belum terbaru.</p>}
-      <ol className="scan-list" aria-label="Antrean AWB menunggu scan">
-        {waiting.map((awb, index) => (
-          <li key={awb.id} className="scan-list-item">
-            <span className="scan-list-index">{String(index + 1).padStart(2, "0")}</span>
-            <span className="scan-list-number">
-              <span className="scan-list-waybill"><span className="scan-list-waybill-label">MAWB</span><span>{awb.awb_number || "—"}</span></span>
-              <span className="scan-list-waybill"><span className="scan-list-waybill-label">HAWB</span><span>{awb.hawb_number || "—"}</span></span>
-              <span className="scan-list-pieces">{awb.part != null ? `Piece ${awb.part} dari ${awb.total ?? "—"}` : "Piece —"}</span>
-            </span>
-            <StatusBadge status={awb.status === "REWAITING" ? "Rewaiting" : "Waiting"} />
-          </li>
-        ))}
-      </ol>
-      {waiting.length === 0 && <div className="scan-list-empty">Belum ada AWB dalam antrean.</div>}
-      {recent.length > 0 && <section className="mt-5 border-t border-[var(--border)] pt-4" aria-label="Baru Dipindai">
-        <h4 className="mb-3 text-sm font-bold">Baru Dipindai</h4>
-        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {recent.map((awb) => (
-            <li key={awb.parcel.id} className="min-w-0 rounded-xl border border-[var(--border)] p-3">
-              <p className="mb-2 break-words text-sm font-bold">HAWB {awb.hawb_number || "—"}
-                {awb.part != null && <span className="muted ml-2 text-xs font-normal">Koli {awb.part}/{awb.total ?? "—"}</span>}
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                <CapturePreview label="Tampak Atas" reference={awb.parcel.crop_ref} />
-                <CapturePreview label="Tampak Samping" reference={awb.parcel.crop_ref_side} />
-              </div>
-            </li>
-          ))}
-        </ul>
-      </section>}
+      <div className={recent.length > 0 ? "grid items-start gap-5 lg:grid-cols-2" : undefined}>
+        <div className="min-w-0">
+          <ol className="scan-list" aria-label="Antrean AWB menunggu scan">
+            {waiting.map((awb, index) => (
+              <li key={awb.id} className="scan-list-item">
+                <span className="scan-list-index">{String(index + 1).padStart(2, "0")}</span>
+                <span className="scan-list-number">
+                  <span className="scan-list-waybill"><span className="scan-list-waybill-label">MAWB</span><span>{awb.awb_number || "—"}</span></span>
+                  <span className="scan-list-waybill"><span className="scan-list-waybill-label">HAWB</span><span>{awb.hawb_number || "—"}</span></span>
+                  <span className="scan-list-pieces">{awb.part != null ? `Piece ${awb.part} dari ${awb.total ?? "—"}` : "Piece —"}</span>
+                </span>
+                <StatusBadge status={awb.status === "REWAITING" ? "Rewaiting" : "Waiting"} />
+              </li>
+            ))}
+          </ol>
+          {waiting.length === 0 && <div className="scan-list-empty">Belum ada AWB dalam antrean.</div>}
+        </div>
+        {recent.length > 0 && <section aria-label="Baru Dipindai"
+          className="min-w-0 border-t border-[var(--border)] pt-4 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
+          <h4 className="mb-3 text-sm font-bold">Baru Dipindai</h4>
+          <ul className="grid gap-3">
+            {recent.map((awb) => (
+              <li key={awb.parcel.id} className="min-w-0 rounded-xl border border-[var(--border)] p-3">
+                <p className="mb-2 break-words text-sm font-bold">HAWB {awb.hawb_number || "—"}
+                  {awb.part != null && <span className="muted ml-2 text-xs font-normal">Koli {awb.part}/{awb.total ?? "—"}</span>}
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <CapturePreview label="Tampak Atas" reference={awb.parcel.crop_ref} />
+                  <CapturePreview label="Tampak Samping" reference={awb.parcel.crop_ref_side} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>}
+      </div>
     </section>
   );
 }
