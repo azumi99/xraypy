@@ -1,18 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Sidebar logo: BoxIcon on the secondary tile with the offset shadow; follows the browser's light/dark theme. -->
-  <style>
-    .ink { fill: #e5edf3; stroke: #e5edf3; }
-    .tile { fill: #253d50; stroke: #e5edf3; }
-    .icon { stroke: #e5edf3; }
-    @media (prefers-color-scheme: light) {
-      .ink { fill: #2d3748; stroke: #2d3748; }
-      .tile { fill: #add8e6; stroke: #2d3748; }
-      .icon { stroke: #2d3748; }
-    }
-  </style>
-  <rect class="ink" x="9" y="9" width="51" height="51" rx="13" stroke-width="4" />
-  <rect class="tile" x="3" y="3" width="51" height="51" rx="13" stroke-width="4" />
-  <g class="icon" transform="translate(12.5 12.5) scale(1.333)" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Sidebar logo in the light theme: BoxIcon on the secondary tile with the offset shadow. -->
+  <rect x="9" y="9" width="51" height="51" rx="13" fill="#2d3748" stroke="#2d3748" stroke-width="4" />
+  <rect x="3" y="3" width="51" height="51" rx="13" fill="#add8e6" stroke="#2d3748" stroke-width="4" />
+  <g transform="translate(12.5 12.5) scale(1.333)" fill="none" stroke="#2d3748" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
     <path d="m3.3 7 8.7 5 8.7-5" />
     <path d="M12 22V12" />
