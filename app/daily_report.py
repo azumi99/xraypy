@@ -37,6 +37,7 @@ COLUMNS = (
     ("ended", "WAKTU AKHIR", 23),
     ("duration", "DURASI", 15),
     ("notes", "KETERANGAN TIDAK XRAY", 32),
+    ("ceisa_submitted", "KOLI CEISA BERHASIL", 24),
     ("ceisa_failed", "KOLI CEISA GAGAL", 22),
     ("ceisa_response", "RESPONS CEISA TERAKHIR", 44),
     ("ceisa_response_at", "WAKTU RESPONS CEISA", 24),
@@ -131,7 +132,7 @@ def summarize(groups, captures, assignments):
             "pieces_total": pieces_total if complete_quantities else None,
             "pieces_unscanned": pieces_unscanned,
             "pieces_scan": pieces_scan, "ceisa_matched": matched, "started": first, "ended": last,
-            "ceisa_failed": failed,
+            "ceisa_submitted": matched, "ceisa_failed": failed,  # same count as ceisa_matched, by request
             "ceisa_response": latest_response[1] if latest_response else None,
             "ceisa_response_at": latest_response[2] if latest_response else None,
             "duration": int((last - first).total_seconds()) if first is not None else None,
