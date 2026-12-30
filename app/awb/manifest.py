@@ -33,12 +33,19 @@ CAS_FIELDS = {
 }
 
 
-def _connect(warehouse):
+def _connect(warehouse, *, write=False):
+    """Manifest connection; ``write`` goes to the primary server when reads use a replica."""
     import pymysql
+
+    from ..manifest_tunnels import _config, write_config, write_env
 
     if warehouse not in ("cas", "bgd"):
         raise ValueError("invalid warehouse")
     env = {**dotenv_values(".env"), **os.environ}
+    primary = write_env(env, warehouse.upper()) if write else None
+    tunnel, config = warehouse, None
+    if primary:
+        tunnel, config, env = f"{warehouse}_write", write_config(env, warehouse.upper()), primary
     prefix = f"MANIFEST_{warehouse.upper()}_DB_"
     host = env.get(prefix + "READONLY_HOST") or env.get(prefix + "HOST")
     user, password, database = (env.get(prefix + key) for key in ("USER", "PASSWORD", "NAME"))
@@ -56,14 +63,14 @@ def _connect(warehouse):
         return pymysql.connect(**options)
     if enabled != "true":
         raise ValueError("invalid manifest tunnel configuration")
-    from ..manifest_tunnels import _config
     from ..tunnel_manager import manager
 
-    config = _config(env, warehouse.upper())
-    if config is None or config["local_port"] != options["port"]:
-        raise ValueError("manifest tunnel destination mismatch")
+    if config is None:
+        config = _config(env, warehouse.upper())
+        if config is None or config["local_port"] != options["port"]:
+            raise ValueError("manifest tunnel destination mismatch")
     conn = pymysql.connect(**options, defer_connect=True)
-    sock = manager.open_socket(warehouse, timeout=timeout)
+    sock = manager.open_socket(tunnel, timeout=timeout)
     try:
         conn.connect(sock=sock)
     except BaseException:

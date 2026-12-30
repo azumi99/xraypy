@@ -1632,6 +1632,22 @@ class SqliteStore(IdentityStore):
                 ).fetchall()
         return await asyncio.to_thread(lookup)
 
+    async def xray_captured_hawbs(self, since):
+        """Scanned koli and last capture time per (MAWB, HAWB) whose newest capture is at or after ``since``."""
+        def lookup():
+            with self._lock:
+                rows = self._connect().execute(
+                    """SELECT TRIM(a.awb_number) AS mawb, TRIM(a.hawb_number) AS hawb,
+                              COUNT(*) AS scanned, MAX(p.created_at) AS last_captured
+                       FROM awb a JOIN parcel_identity p ON p.id=a.parcel_id
+                       WHERE a.status='PAIRED' AND TRIM(a.awb_number) <> '' AND TRIM(a.hawb_number) <> ''
+                       GROUP BY TRIM(a.awb_number), TRIM(a.hawb_number)
+                       HAVING julianday(MAX(p.created_at)) >= julianday(?)""",
+                    (since.isoformat(),),
+                ).fetchall()
+            return [{**dict(row), "last_captured": datetime.fromisoformat(row["last_captured"])} for row in rows]
+        return await asyncio.to_thread(lookup)
+
     async def awb_table_page(self, **options):
         query, params = page_query(postgres=False, warehouse=current_warehouse(), **options)
 

@@ -964,6 +964,18 @@ class PgVectorStore(IdentityStore):
             mawbs,
         )
 
+    async def xray_captured_hawbs(self, since):
+        """Scanned koli and last capture time per (MAWB, HAWB) whose newest capture is at or after ``since``."""
+        return await self._run(
+            """SELECT TRIM(a.awb_number) AS mawb, TRIM(a.hawb_number) AS hawb,
+                      COUNT(*) AS scanned, MAX(p.created_at) AS last_captured
+               FROM cv.awb a JOIN cv.parcel_identity p ON p.id=a.parcel_id
+               WHERE a.status='PAIRED' AND TRIM(a.awb_number) <> '' AND TRIM(a.hawb_number) <> ''
+               GROUP BY TRIM(a.awb_number), TRIM(a.hawb_number)
+               HAVING MAX(p.created_at) >= $1""",
+            since,
+        )
+
     async def awb_table_page(self, **options):
         query, params = page_query(postgres=True, warehouse=current_warehouse(), **options)
         rows = await self._run(query, *params)

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 from .auth_store import AuthStore, verify_password
 from .awb.router import router as awb_router
 from .awb.service import AwbService
+from .awb.storage_history import StorageHistoryRecorder
 from .config import Settings, load_settings
 from .db_tunnel import db_tunnel
 from .dedup.pg_store import PgVectorStore
@@ -196,8 +197,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         machine_task = (asyncio.create_task(watch_machine_status(app))
                         if settings.live_mirror.mode == "monitor" else None)
+        # Only the central server writes to the warehouses; capture hosts share the same AWB tables.
+        history_task = (asyncio.create_task(StorageHistoryRecorder(store).run())
+                        if settings.live_mirror.mode == "monitor" and isinstance(store, PgVectorStore) else None)
         yield
-        background_tasks = [task for task in (sync_task, awb_task, fcm_task, whatsapp_task, machine_task)
+        background_tasks = [task for task in (sync_task, awb_task, fcm_task, whatsapp_task, machine_task, history_task)
                             if task is not None]
         for task in background_tasks:
             task.cancel()

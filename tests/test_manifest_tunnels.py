@@ -45,3 +45,34 @@ async def test_lifespan_configures_independent_sites(env, monkeypatch):
         assert manager.status("cas")["enabled"]
     assert not manager.status("bgd")["enabled"]
     assert not manager.status("cas")["enabled"]
+
+
+def test_writes_go_to_the_primary_and_reads_stay_on_the_replica(env):
+    assert manifest_tunnels.write_env(env, "BGD") is None
+    for same_server in ("127.0.0.1", "localhost"):
+        assert manifest_tunnels.write_config({**env, "MANIFEST_BGD_DB_HOST": same_server}, "BGD") is None
+    env["MANIFEST_BGD_DB_HOST"] = "192.0.2.20"
+    config = manifest_tunnels.write_config(env, "BGD")
+    assert (config["remote_host"], config["remote_port"], config["local_port"]) == ("192.0.2.20", 3306, 0)
+    assert config["host"] == "ssh.example.test"
+    assert manifest_tunnels._config(env, "BGD")["remote_host"] == "192.0.2.10"
+    env["MANIFEST_BGD_TUNNEL_ENABLED"] = "false"
+    assert manifest_tunnels.write_config(env, "BGD") is None
+    assert manifest_tunnels.write_env(env, "BGD")["MANIFEST_BGD_DB_READONLY_HOST"] == "192.0.2.20"
+
+
+@pytest.mark.parametrize(("write", "tunnel"), [(False, "bgd"), (True, "bgd_write")])
+def test_connect_uses_the_write_tunnel_only_for_writes(env, monkeypatch, write, tunnel):
+    import pymysql
+
+    from app.awb import manifest
+
+    env.update({"MANIFEST_BGD_DB_HOST": "192.0.2.20", "MANIFEST_BGD_DB_USER": "u",
+                "MANIFEST_BGD_DB_PASSWORD": "p", "MANIFEST_BGD_DB_NAME": "n"})
+    monkeypatch.setattr(manifest, "dotenv_values", lambda _: env)
+    monkeypatch.delenv("MANIFEST_BGD_TUNNEL_ENABLED", raising=False)
+    monkeypatch.setattr(pymysql, "connect", lambda **_: type("C", (), {"connect": lambda self, sock: None})())
+    opened = []
+    monkeypatch.setattr(manifest_tunnels.manager, "open_socket", lambda name, timeout: opened.append(name))
+    manifest._connect("bgd", write=write)
+    assert opened == [tunnel]
