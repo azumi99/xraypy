@@ -17,7 +17,8 @@ const EMPTY_ITEMS = [];
 const filterFieldsFor = (warehouse) => {
   return [["mawb", "MAWB"], ["hawb", "HAWB"], ["clearance", shipmentLabels(warehouse).clearanceType], ["flight", "Flight"], ["status_ceisa", "Status CEISA"], ["bc11", "BC11"]];
 };
-const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", bc11: "", status_ceisa: "", from: "", to: "", oversized: false };
+const EMPTY_FILTERS = { mawb: "", hawb: "", clearance: "", flight: "", bc11: "", status_ceisa: "", from: "", to: "", flight_from: "", flight_to: "", oversized: false };
+const MAX_FLIGHT_DAYS = 92; // same limit as the API
 function captureRange(items) {
   let first = Infinity;
   let last = -Infinity;
@@ -72,6 +73,8 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
   }
   if (applied.from) query.set("start", applied.from);
   if (applied.to) query.set("end", applied.to);
+  if (applied.flight_from) query.set("flight_from", applied.flight_from);
+  if (applied.flight_to) query.set("flight_to", applied.flight_to);
   if (applied.oversized) query.set("oversized", "true");
   const tablePath = `/awb/table?${query}`;
 
@@ -226,12 +229,37 @@ export default function AwbTab({ initialCeisaStatus = "", onChanged, onOpenDetai
             setDateError("Waktu akhir harus sama dengan atau setelah waktu mulai.");
             return;
           }
+          if (filters.flight_from && filters.flight_to) {
+            const days = (Date.parse(filters.flight_to) - Date.parse(filters.flight_from)) / 86_400_000;
+            if (days < 0) {
+              setDateError("Tanggal penerbangan sampai harus sama atau setelah tanggal dari.");
+              return;
+            }
+            if (days >= MAX_FLIGHT_DAYS) {
+              setDateError(`Rentang tanggal penerbangan maksimal ${MAX_FLIGHT_DAYS} hari.`);
+              return;
+            }
+          }
           setDateError("");
           setApplied({ ...filters, from: from === null ? "" : new Date(from).toISOString(),
             to: to === null ? "" : new Date(to).toISOString() });
           setPage(1);
         }} onReset={() => { setDateError(""); setWithTime({}); setFilters(EMPTY_FILTERS); setApplied(EMPTY_FILTERS); setPage(1); }}>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
+            {[["flight_from", "Dari Tanggal Penerbangan"], ["flight_to", "Sampai Tanggal Penerbangan"]].map(([key, label]) => (
+              <label key={key} className="block min-w-0 text-xs font-bold">
+                {label}
+                <span className={`awb-datetime mt-1 block ${filters[key] ? "" : "awb-datetime-empty"}`}>
+                  <input type="date" className="field" value={filters[key]}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setFilters((current) => ({ ...current, [key]: value }));
+                      setDateError("");
+                    }} />
+                  {!filters[key] && <span className="awb-datetime-hint" aria-hidden="true">YYYY-MM-DD</span>}
+                </span>
+              </label>
+            ))}
             {[["from", "Dari Waktu X-ray (WIB)"], ["to", "Sampai Waktu X-ray (WIB)"]].map(([key, label]) => (
               <div key={key} className="min-w-0 text-xs">
                 <label className="block font-bold">

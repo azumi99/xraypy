@@ -42,11 +42,10 @@ def test_lookup_parameterized_and_warehouse(monkeypatch, warehouse):
 
 def test_cas_manifest_returns_verified_fields(monkeypatch):
     cursor = MagicMock()
-    cursor.fetchone.return_value = {key: None for key in manifest.CAS_FIELDS}
-    cursor.fetchone.return_value.update(
-        NO_MASTER_BL_AWB="M1", NO_HOST_BL_AWB="H1", JUMLAH_KEMASAN="5",
-        PELABUHAN_ASAL="CGK", ID_DETIL="DETAIL-7",
-    )
+    cursor.fetchone.side_effect = [{
+        **dict.fromkeys(manifest.CAS_FIELDS), "NO_MASTER_BL_AWB": "M1", "NO_HOST_BL_AWB": "H1", "JUMLAH_KEMASAN": "5",
+        "PELABUHAN_ASAL": "CGK", "ID_DETIL": "DETAIL-7", "NOMOR_AJU": "AJU-1",
+    }, {"TGL_BC_11": "20261227"}]
     cursor.fetchall.return_value = [
         {"URAIAN_BARANG": " Kabel "}, {"URAIAN_BARANG": "Adaptor"},
         {"URAIAN_BARANG": "Kabel"}, {"URAIAN_BARANG": None},
@@ -58,10 +57,13 @@ def test_cas_manifest_returns_verified_fields(monkeypatch):
     assert (row["mawb"], row["hawb"], row["quantity"], row["origin"]) == ("M1", "H1", "5", "CGK")
     assert row["description_goods"] == "Kabel\nAdaptor"
     assert "ID_DETIL" not in row
-    manifest_query, goods_query = cursor.execute.call_args_list
+    manifest_query, goods_query, header_query = cursor.execute.call_args_list
     assert manifest_query.args[1] == ("M1", "H1")
     assert "`tpsonline_cas`.`nvocc_barang`" in goods_query.args[0]
     assert goods_query.args[1] == ("DETAIL-7",)
+    assert row["date_of_flight"] == "20261227"
+    assert "`tpsonline_cas`.`nvocc_header`" in header_query.args[0]
+    assert header_query.args[1] == ("AJU-1",)
 
 
 @pytest.mark.parametrize("warehouse", ["cas", "bgd"])
@@ -163,3 +165,25 @@ async def test_manifest_quantities_batch_pairs_and_keep_newest(monkeypatch):
     monkeypatch.setattr(manifest, "_connect", MagicMock(side_effect=OSError("down")))
     assert await manifest.fetch_manifest_quantities("cas", [("M1", "H1")]) is None
     assert await manifest.fetch_manifest_quantities("cas", []) == {}
+
+
+@pytest.mark.parametrize(("warehouse", "column"), [("cas", "h.TGL_BC_11"), ("bgd", "DateOfFlight")])
+def test_daily_report_and_flight_filter_use_the_same_flight_date(monkeypatch, warehouse, column):
+    from datetime import date
+
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [
+        {"mawb": "M1", "hawb": "H1", "quantity": 1, "flight_date": "20261227", "flight": "CX0777", "bc11": "118977"},
+    ]
+    connection = MagicMock()
+    connection.cursor.return_value.__enter__.return_value = cursor
+    monkeypatch.setattr(manifest, "_connect", lambda _: connection)
+    assigned, _ = manifest._captured_flight_manifest(warehouse, [("M1", "H1")])
+    assert assigned == {("M1", "H1"): ("20261227", "CX0777", "118977")}
+    pairs_query, flights_query = cursor.execute.call_args_list
+    assert f"{column} AS flight_date" in pairs_query.args[0]
+    assert f"({column}, " in flights_query.args[0]
+    assert manifest._search_flight_dates(warehouse, date(2026, 12, 27), date(2026, 12, 28)) == [("M1", "H1")]
+    query, params = cursor.execute.call_args.args
+    assert f"{column} BETWEEN %s AND %s" in query
+    assert params == (("20261227", "20261228") if warehouse == "cas" else ("2026-12-27", "2026-12-28"))

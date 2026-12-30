@@ -866,8 +866,29 @@ def test_clearance_type_import_updates_only_the_current_warehouse(client, tmp_pa
         monkeypatch.setattr(manifest, "_flight_search", lambda warehouse, query, *, suggestions: [("BGD-M1", "BH2")])
         assert client.get(table, params={"bc11": "000777", "flight": "GA"}).json()["row_count"] == 0
 
+        ranges = []
+
+        def search_flight_dates(warehouse, first, last):
+            ranges.append((warehouse, first.isoformat(), last.isoformat()))
+            return [("BGD-M1", "BH1"), ("BGD-M1", "BH2")]
+
+        monkeypatch.setattr(manifest, "_search_flight_dates", search_flight_dates)
+        dated = client.get(table, params={"flight_from": "2026-12-27", "flight_to": "2026-12-29"}).json()
+        assert sorted(row["hawb_number"] for row in dated["items"]) == ["BH1", "BH2"]
+        # Combined filters keep only the pairs they share; one date alone means that single day.
+        dated = client.get(table, params={"flight_to": "2026-12-29", "bc11": "000777"}).json()
+        assert [row["id"] for row in dated["items"]] == [bgd_one.id]
+        assert ranges == [("bgd", "2026-12-27", "2026-12-29"), ("bgd", "2026-12-29", "2026-12-29")]
+        for bad in ({"flight_from": "2026-12-29", "flight_to": "2026-12-27"},
+                    {"flight_from": "2026-01-01", "flight_to": "2026-12-27"}):
+            assert client.get(table, params=bad).status_code == 422
+        assert len(ranges) == 2
+
         def unavailable(number, *, suggestions=False):
             raise OSError("down")
+
+        monkeypatch.setattr(manifest, "_search_flight_dates", lambda *_: unavailable(None))
+        assert client.get(table, params={"flight_from": "2026-12-27"}).status_code == 503
 
         monkeypatch.setattr(manifest, "_search_bgd_bc11", unavailable)
         assert client.get(table, params={"bc11": "000777"}).status_code == 503

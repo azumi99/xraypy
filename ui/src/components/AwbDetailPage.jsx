@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import api, { del } from "../api";
 import { useAwbDisplayStore } from "../store/awbDisplay";
 import { photoPath, photoRefs, photoSyncLabel, photoSyncPaths, photoSyncStatus } from "../photoSync";
-import { formatTableDateTime, formatWibTimestamp } from "../tableDates";
+import { formatTableDate, formatTableDateTime, formatWibTimestamp } from "../tableDates";
 
 const photoUrl = (ref) => `/api/sync/photo?ref=${encodeURIComponent(ref)}`;
 const syncTones = { synced: "success", pending: "pending", failed: "danger", stored: "info", missing: "warning" };
@@ -92,7 +92,7 @@ const BGD_MANIFEST_FIELDS = [
 const CAS_MANIFEST_FIELDS = [
   ["Rute pengiriman", [
     ["MAWB", "mawb"], ["Tanggal MAWB", "mawb_date"],
-    ["HAWB", "hawb"], ["Tanggal HAWB", "hawb_date"],
+    ["HAWB", "hawb"], ["Tanggal HAWB", "hawb_date"], ["Tanggal penerbangan", "date_of_flight"],
     ["Pelabuhan asal", "origin"], ["Pelabuhan akhir", "destination"],
   ]],
   ["Kargo", [
@@ -427,7 +427,7 @@ export default function AwbDetailPage({ id, onBack, onChanged, warehouse, readOn
                   {fields.map(([label, key]) => <div key={key}>
                     <dt>{label}</dt>
                     <dd className={key === "description_goods" ? "whitespace-pre-line" : undefined}>
-                      {manifestData[key] ?? (key === "description_goods" ? "Belum tersedia" : "—")}
+                      {(key === "date_of_flight" ? formatTableDate(manifestData[key]) : manifestData[key]) ?? (key === "description_goods" ? "Belum tersedia" : "—")}
                     </dd>
                   </div>)}
                 </dl>

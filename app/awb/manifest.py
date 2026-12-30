@@ -111,6 +111,14 @@ def _lookup(warehouse, mawb, hawb):
                 )
                 descriptions = ((item["URAIAN_BARANG"] or "").strip() for item in cursor.fetchall())
                 result["description_goods"] = "\n".join(dict.fromkeys(text for text in descriptions if text)) or None
+            if warehouse == "cas" and row.get("NOMOR_AJU"):
+                cursor.execute(
+                    "SELECT `TGL_BC_11` FROM `tpsonline_cas`.`nvocc_header` "
+                    "WHERE `NOMOR_AJU` = %s ORDER BY `id` DESC LIMIT 1",
+                    (row["NOMOR_AJU"],),
+                )
+                header = cursor.fetchone()
+                result["date_of_flight"] = header["TGL_BC_11"] if header else None
             return result
     finally:
         conn.close()
@@ -310,18 +318,54 @@ async def search_flights(warehouse, query, *, suggestions=False):
     return await asyncio.to_thread(_flight_search, warehouse, query, suggestions=suggestions)
 
 
+def _search_flight_dates(warehouse, first, last):
+    """(MAWB, HAWB) pairs whose flight date, as shown in the manifest detail, lies in the inclusive range."""
+    conn = _connect(warehouse)
+    try:
+        with conn.cursor() as cursor:
+            if warehouse == "cas":
+                cursor.execute(
+                    """SELECT DISTINCT d.NO_MASTER_BL_AWB AS mawb, d.NO_HOST_BL_AWB AS hawb
+                       FROM tpsonline_cas.nvocc_header h
+                       JOIN tpsonline_cas.nvocc_detil d ON d.NOMOR_AJU = h.NOMOR_AJU
+                       WHERE h.TGL_BC_11 BETWEEN %s AND %s""",
+                    (f"{first:%Y%m%d}", f"{last:%Y%m%d}"),
+                )
+            else:
+                cursor.execute(
+                    """SELECT DISTINCT BINARY m.MasterAWB AS mawb, BINARY m.HostAWB AS hawb
+                       FROM imp_hostawb m
+                       WHERE m.DateOfFlight BETWEEN %s AND %s
+                         AND NOT EXISTS (
+                             SELECT 1 FROM imp_hostawb newer
+                             WHERE newer.MasterAWB=m.MasterAWB AND newer.HostAWB=m.HostAWB
+                               AND BINARY newer.MasterAWB=BINARY m.MasterAWB
+                               AND BINARY newer.HostAWB=BINARY m.HostAWB AND newer.noid>m.noid
+                         )""",
+                    (first.isoformat(), last.isoformat()),
+                )
+            pairs = {tuple(str(_decode(row[key]) or "").strip() for key in ("mawb", "hawb")) for row in cursor.fetchall()}
+            return sorted(pair for pair in pairs if all(pair))
+    finally:
+        conn.close()
+
+
+async def search_flight_dates(warehouse, first, last):
+    return await asyncio.to_thread(_search_flight_dates, warehouse, first, last)
+
+
 def _awb_source(warehouse):
     """(SELECT, AWB key columns, flight key columns, newest-first order) of a warehouse's manifest."""
     if warehouse == "cas":
         source = """
             SELECT d.NO_MASTER_BL_AWB AS mawb, d.NO_HOST_BL_AWB AS hawb,
-                   d.JUMLAH_KEMASAN AS quantity, h.TGL_TIBA AS flight_date,
+                   d.JUMLAH_KEMASAN AS quantity, h.TGL_BC_11 AS flight_date,
                    h.NO_VOYAGE AS flight, h.NO_BC_11 AS bc11
             FROM tpsonline_cas.nvocc_header h
             JOIN tpsonline_cas.nvocc_detil d ON d.NOMOR_AJU=h.NOMOR_AJU
         """
         awbs = "(d.NO_MASTER_BL_AWB, d.NO_HOST_BL_AWB)"
-        flights = "(h.TGL_TIBA, COALESCE(TRIM(h.NO_VOYAGE), ''), COALESCE(TRIM(h.NO_BC_11), ''))"
+        flights = "(h.TGL_BC_11, COALESCE(TRIM(h.NO_VOYAGE), ''), COALESCE(TRIM(h.NO_BC_11), ''))"
         return source, awbs, flights, "h.id DESC, d.id DESC"
     source = """
         SELECT MasterAWB AS mawb, HostAWB AS hawb, Quantity AS quantity,

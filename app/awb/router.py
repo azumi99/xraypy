@@ -9,6 +9,7 @@ import os
 import tempfile
 import time
 import uuid
+from datetime import date
 from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -31,6 +32,7 @@ from .manifest import (
     mawb_candidates,
     search_bgd_bc11,
     search_cas_bc11,
+    search_flight_dates,
     search_flights,
     suggest_bgd_bc11,
     suggest_cas_bc11,
@@ -372,6 +374,21 @@ async def list_recent(
     return await _dump_table(request, items)
 
 
+MAX_FLIGHT_DAYS = 92  # a longer range would pull too much of the manifest
+
+
+def _flight_dates(first: date | None, last: date | None) -> tuple[date, date] | None:
+    """Inclusive flight date range; one side alone filters a single day."""
+    if first is None and last is None:
+        return None
+    first, last = first or last, last or first
+    if first > last:
+        raise HTTPException(422, "Tanggal penerbangan sampai harus sama atau setelah tanggal dari.")
+    if (last - first).days >= MAX_FLIGHT_DAYS:
+        raise HTTPException(422, f"Rentang tanggal penerbangan maksimal {MAX_FLIGHT_DAYS} hari.")
+    return first, last
+
+
 @router.get("/table")
 async def list_table(
     request: Request,
@@ -387,40 +404,47 @@ async def list_table(
     oversized: bool = False,
     start: AwareDatetime | None = None,
     end: AwareDatetime | None = None,
+    flight_from: date | None = None,
+    flight_to: date | None = None,
     _: None = Depends(require_operator),
 ) -> dict[str, Any]:
     warehouse = current_warehouse()
     bc11 = bc11.strip()
+    empty = {"items": [], "record_count": 0, "row_count": 0}
+    flight_dates = _flight_dates(flight_from, flight_to)
     bc11_mawbs = None
-    bc11_pairs = None
+    pair_filters = []  # manifest (MAWB, HAWB) pairs per filter; the table compares them trimmed
     if bc11:
         try:
             if warehouse == "cas":
-                bc11_mawbs = await search_cas_bc11(bc11)
+                bc11_mawbs = matches = await search_cas_bc11(bc11)
             else:
-                bc11_pairs = await search_bgd_bc11(bc11)
+                matches = await search_bgd_bc11(bc11)
+                pair_filters.append(matches)
         except Exception as exc:
             logger.warning("%s BC11 filter unavailable: %s", warehouse.upper(), type(exc).__name__)
             raise HTTPException(503, f"Manifest {warehouse.upper()} tidak tersedia untuk filter BC11.") from exc
-        if not (bc11_mawbs or bc11_pairs):
-            return {"items": [], "record_count": 0, "row_count": 0}
-    flight_pairs = None
+        if not matches:
+            return empty
     if flight.strip():
         try:
-            flight_pairs = await search_flights(warehouse, flight.strip())
+            pair_filters.append(await search_flights(warehouse, flight.strip()))
         except Exception:
             logger.exception("flight lookup failed")
             raise HTTPException(503, "Manifest tidak tersedia untuk filter Flight.") from None
+    if flight_dates:
+        try:
+            pair_filters.append(await search_flight_dates(warehouse, *flight_dates))
+        except Exception as exc:
+            logger.warning("%s flight date filter unavailable: %s", warehouse.upper(), type(exc).__name__)
+            raise HTTPException(503, "Manifest tidak tersedia untuk filter Tanggal Penerbangan.") from exc
+    flight_pairs = None
+    if pair_filters:
+        flight_pairs = sorted(set.intersection(*(
+            {(str(m).strip(), str(h).strip()) for m, h in pairs} for pairs in pair_filters
+        )))
         if not flight_pairs:
-            return {"items": [], "record_count": 0, "row_count": 0}
-    if bc11_pairs is not None:
-        # Both filters match manifest (MAWB, HAWB) pairs; the table compares them trimmed.
-        if flight_pairs is not None:
-            flight_keys = {(str(m).strip(), str(h).strip()) for m, h in flight_pairs}
-            bc11_pairs = [pair for pair in bc11_pairs if pair in flight_keys]
-            if not bc11_pairs:
-                return {"items": [], "record_count": 0, "row_count": 0}
-        flight_pairs = bc11_pairs
+            return empty
     items, records, rows = await request.app.state.store.awb_table_page(
         grouped=grouped, page=page, limit=limit, mawb=mawb.strip(), hawb=hawb.strip(),
         clearance=clearance.strip(), start=start, end=end, flight_pairs=flight_pairs, bc11_mawbs=bc11_mawbs,
