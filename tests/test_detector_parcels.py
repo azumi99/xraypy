@@ -495,3 +495,28 @@ def test_side_detects_flat_parcel_by_color_without_detecting_scanner_footer():
     detection, = side.process(frame)
     assert detection.bbox == (50, 320, 600, 341)
     assert ParcelTracker(cfg, backend).process(frame) == []
+
+
+def test_side_wrapper_outlines_are_computed_once_per_frame(monkeypatch):
+    import numpy as np
+
+    from app import detector
+    from app.config import DetectorConfig
+
+    calls = []
+    outlines = detector._side_wrapper_contours
+    monkeypatch.setattr(detector, "_side_wrapper_contours", lambda *args: calls.append(1) or outlines(*args))
+    boxes = [(20 + 100 * i, 150, 80 + 100 * i, 250) for i in range(6)]
+    frame = np.full((360, 640, 3), 222, np.uint8)
+    for x1, y1, x2, y2 in boxes:
+        frame[y1:y2, x1:x2] = 90
+
+    class Backend:
+        def process(self, _):
+            return [detector.Detection(i, None, box, 0.9, 0) for i, box in enumerate(boxes)]
+
+    tracker = detector.ParcelTracker(DetectorConfig(), Backend(), side=True)
+    tracker.process(frame)
+    assert len(calls) == 1
+    tracker.process(frame)
+    assert len(calls) == 2  # a new frame gets its own outlines

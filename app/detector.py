@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from functools import cache
 from itertools import groupby
 
 import cv2
@@ -450,8 +451,39 @@ def _merge_reference_fragments(
     return [merged.get(i, box) for i, box in enumerate(boxes) if i not in used]
 
 
-def _wrapper_box(frame: np.ndarray, left: tuple[int, int, int, int],
-                 right: tuple[int, int, int, int], weak: int, *, side: bool = False) -> tuple[int, int, int, int] | None:
+def _wrapper_contours(patch: np.ndarray, border: np.ndarray, weak: int, thresholds: tuple[int, ...],
+                      width: int) -> list[list]:
+    """Outlines darker than the border background, one list per threshold; empty when the border is uneven."""
+    background = np.median(border, axis=0)
+    if np.percentile(np.abs(border - background).max(axis=1), 90) >= weak:
+        return []
+    # Opening removes thin bridges without closing the gap between separate parcels.
+    k = max(3, round(5 * width / 640) | 1)
+    levels = []
+    for threshold in thresholds:
+        cutoff = np.floor(background - threshold).astype(np.int16)
+        mask = np.zeros(patch.shape[:2], np.uint8)
+        for channel in range(patch.shape[2]):
+            mask |= patch[:, :, channel] <= cutoff[channel]
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
+        levels.append(cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0])
+    return levels
+
+
+def _side_wrapper_contours(frame: np.ndarray, weak: int) -> list[list]:
+    """Side outlines cover the whole frame, so one result serves every pair of boxes in it."""
+    # Parcels rest on the belt covering the bottom rows: estimate the belt
+    # background from the empty tunnel rows at the top of the side ROI.
+    h, w = frame.shape[:2]
+    border = frame[: max(3, h // 20)].reshape(-1, 3).astype(np.int16)
+    # Suppress stronger background gradients if the faint mask reaches the viewport edge.
+    return _wrapper_contours(frame, border, weak, (weak, 2 * weak), w)
+
+
+def _wrapper_box(frame: np.ndarray, left: tuple[int, int, int, int], right: tuple[int, int, int, int],
+                 weak: int, *, side_contours=None) -> tuple[int, int, int, int] | None:
+    """Wrapper enclosing both boxes; `side_contours` lazily supplies the frame's outlines for the side view."""
+    side = side_contours is not None
     h, w = frame.shape[:2]
     x1, y1 = min(left[0], right[0]), min(left[1], right[1])
     x2, y2 = max(left[2], right[2]), max(left[3], right[3])
@@ -462,34 +494,24 @@ def _wrapper_box(frame: np.ndarray, left: tuple[int, int, int, int],
     bottom_clipped = side and y2 >= h - 1
     if side:
         x0, y0 = 0, 0
-        patch = frame.astype(np.int16)
-        # Parcels rest on the belt covering the bottom rows: estimate the belt
-        # background from the empty tunnel rows at the top of the side ROI.
-        border = patch[: max(3, h // 20)].reshape(-1, 3)
+        patch_h, patch_w = h, w
+        levels = side_contours()
     else:
-        patch = frame[y0:y2 + pady + 1, x0:x2 + padx + 1].astype(np.int16)
-        border = np.concatenate((patch[0], patch[-1], patch[:, 0], patch[:, -1]))
-    background = np.median(border, axis=0)
-    if np.percentile(np.abs(border - background).max(axis=1), 90) >= weak:
-        return None
-    contrast = (background - patch).max(axis=2)
-    # Suppress stronger background gradients if the faint mask reaches the viewport edge.
-    for threshold in ((weak, 2 * weak) if side else (weak,)):
-        mask = (contrast >= threshold).astype(np.uint8)
-        # Opening removes thin bridges without closing the gap between separate parcels.
-        k = max(3, round(5 * w / 640) | 1)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        patch = frame[y0:y2 + pady + 1, x0:x2 + padx + 1]
+        patch_h, patch_w = patch.shape[:2]
+        border = np.concatenate((patch[0], patch[-1], patch[:, 0], patch[:, -1])).astype(np.int16)
+        levels = _wrapper_contours(patch, border, weak, (weak,), w)
+    for contours in levels:
         for contour in contours:
             x, y, bw, bh = cv2.boundingRect(contour)
-            if x == 0 or y == 0 or x + bw == patch.shape[1]:
+            if x == 0 or y == 0 or x + bw == patch_w:
                 continue
             if side:
                 # A belt-resting wrapper may touch the bottom; reject near-full floods.
                 full_height = bh > 0.75 * h and not (y < 0.1 * h and y + bh == h)
                 if bw > 0.92 * w or full_height:
                     continue
-            elif y + bh == patch.shape[0]:
+            elif y + bh == patch_h:
                 continue
             outer = (x + x0, y + y0, x + x0 + bw - 1, y + y0 + bh - 1)
             if not (outer[0] < x1 and outer[1] < y1 and outer[2] > x2
@@ -502,8 +524,11 @@ def _wrapper_box(frame: np.ndarray, left: tuple[int, int, int, int],
 
 
 def _merge_wrappers(boxes: list[tuple[int, int, int, int]], frame: np.ndarray, weak: int,
-                    *, diagnostic_view: str | None = None, side: bool = False) -> list[tuple[int, int, int, int]]:
+                    *, diagnostic_view: str | None = None, side: bool = False,
+                    side_contours=None) -> list[tuple[int, int, int, int]]:
     w = frame.shape[1]
+    if side and side_contours is None:
+        side_contours = cache(lambda: _side_wrapper_contours(frame, weak))
     proposals = []
     counts = [0] * len(boxes)
     for i, a in enumerate(boxes):
@@ -517,7 +542,7 @@ def _merge_wrappers(boxes: list[tuple[int, int, int, int]], frame: np.ndarray, w
             overlap = min(left[3], right[3]) - max(left[1], right[1])
             if not side and overlap < 0.6 * max(left[3] - left[1], right[3] - right[1]):
                 continue
-            outer = _wrapper_box(frame, left, right, weak, side=side)
+            outer = _wrapper_box(frame, left, right, weak, side_contours=side_contours if side else None)
             if outer is None:
                 continue
             members = tuple(k for k, box in enumerate(boxes) if _mostly_contained(box, outer))
@@ -728,9 +753,12 @@ class ParcelTracker:
         boxes = [(x1, y1, x2, min(y2, bottom_limit - 1))
                  for d in dets for x1, y1, x2, y2 in [d.bbox]
                  if y1 < bottom_limit and x2 > x1 and min(y2, bottom_limit - 1) > y1]
+        side_contours = cache(
+            lambda: _side_wrapper_contours(frame_bgr[:bottom_limit], self._cfg.reference_weak_delta))
         if self._side and self._cfg.reference_side is None and len(boxes) > 1:
             # Preserve the outer silhouette before dark blobs replace the inner detections.
-            boxes = _merge_wrappers(boxes, frame_bgr[:bottom_limit], self._cfg.reference_weak_delta, side=True)
+            boxes = _merge_wrappers(boxes, frame_bgr[:bottom_limit], self._cfg.reference_weak_delta, side=True,
+                                    side_contours=side_contours)
         # Reference scanner uses a bright belt: assist COCO YOLO with dark blobs.
         small = cv2.resize(gray, (640, 360))
         band = small[3:14]
@@ -814,7 +842,7 @@ class ParcelTracker:
             )
         elif (self._cfg.reference_side if self._side else self._cfg.reference_top) is None and len(framed) > 1:
             framed = _merge_wrappers(framed, frame_bgr[:bottom_limit], self._cfg.reference_weak_delta,
-                                     diagnostic_view=diagnostic_view, side=self._side)
+                                     diagnostic_view=diagnostic_view, side=self._side, side_contours=side_contours)
 
         appearances = [self._appearance(frame_bgr, box) for box in framed]
         matched = self._match_appearance(framed, appearances, w)
