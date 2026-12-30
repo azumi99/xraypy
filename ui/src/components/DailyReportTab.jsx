@@ -15,9 +15,9 @@ const FILTER_FIELDS = [
 ];
 const COLUMNS = [
   ["date", "Tanggal Penerbangan"], ["flight", "Flight No."], ["bc11", "No. BC 11"],
-  ["awb_total", "Jumlah AWB (Total)"], ["awb_scan", "Jumlah AWB (Scan)"],
-  ["pieces_total", "Jumlah Koli (Total)"], ["pieces_scan", "Jumlah Koli (Scan)"],
-  ["awb_unscanned", "Jumlah AWB (Tidak Scan)"], ["pieces_unscanned", "Jumlah Koli (Tidak Scan)"],
+  ["awb_total", "Jumlah AWB (Total)"], ["awb_scan", "Jumlah AWB (Xray Scan)"],
+  ["pieces_total", "Jumlah Koli (Total)"], ["pieces_scan", "Jumlah Koli (Xray Scan)"],
+  ["awb_unscanned", "Jumlah AWB (Tidak Xray Scan)"], ["pieces_unscanned", "Jumlah Koli (Tidak Xray Scan)"],
   ["ceisa_matched", "Jumlah CEISA Matched"], ["started", "Waktu Mulai (WIB)"], ["ended", "Waktu Akhir (WIB)"],
   ["duration", "Durasi"], ["notes", "Keterangan Tidak X-ray"],
   ["ceisa_submitted", "Koli CEISA Berhasil"], ["ceisa_failed", "Koli CEISA Gagal"],
