@@ -67,6 +67,7 @@ def test_daily_report_counts_awbs_per_mawb():
     row, = summarize(pieces, captures, dict.fromkeys(pieces, flight))
     assert (row["awb_total"], row["awb_scan"], row["awb_unscanned"]) == (3, 1, 1)
     assert (row["pieces_total"], row["pieces_scan"], row["pieces_unscanned"]) == (11, 6, 1)
+    assert (row["ceisa_matched"], row["ceisa_submitted"]) == (2, 7)  # MAWBs, pieces
 
 
 def test_daily_report_counts_ceisa_and_selects_latest_response():
@@ -80,7 +81,7 @@ def test_daily_report_counts_ceisa_and_selects_latest_response():
         {**capture, "part": 4, "parcel_id": 4, "status_ceisa": "FAILED", "oversized_cargo": True},
         {**capture, "part": 4, "parcel_id": 5, "status_ceisa": "SUBMITTED", "oversized_cargo": True},
     ], {})
-    assert (row["ceisa_matched"], row["ceisa_submitted"], row["ceisa_failed"]) == (3, 3, 1)  # pieces, not AWBs
+    assert (row["ceisa_matched"], row["ceisa_submitted"], row["ceisa_failed"]) == (1, 3, 1)  # one MAWB, three pieces
     assert (row["awb_scan"], row["awb_unscanned"]) == (1, 1)
     assert (row["pieces_scan"], row["pieces_unscanned"], row["notes"]) == (2, 2, "Oversized")
     assert (row["ceisa_response"], row["ceisa_response_at"]) == ("Berhasil", "2026-12-01 09:00:00")

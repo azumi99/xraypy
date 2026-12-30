@@ -76,8 +76,8 @@ def summarize(pieces, captures, assignments):
         except ValueError:
             flight_date = None
         known_manifest = bool(raw_date)
-        scanned_mawbs, oversized_mawbs = set(), set()
-        pieces_scan = pieces_total = pieces_unscanned = matched = 0
+        scanned_mawbs, oversized_mawbs, matched_mawbs = set(), set(), set()
+        pieces_scan = pieces_total = pieces_unscanned = submitted = 0
         first = last = None
         failed = 0
         latest_response = None
@@ -97,7 +97,10 @@ def summarize(pieces, captures, assignments):
             pieces_unscanned += oversized
             pieces_total += max(pieces.get(pair, 0), len(by_piece))
             statuses = [(item["status_ceisa"] or "").strip().upper() for item in by_piece.values()]
-            matched += sum(status in CEISA_SUCCESS_STATUSES for status in statuses)  # pieces, not AWBs
+            successful = sum(status in CEISA_SUCCESS_STATUSES for status in statuses)
+            submitted += successful
+            if successful:
+                matched_mawbs.add(pair[0])
             failed += statuses.count("FAILED")
             for item in records:
                 response = dict(item).get("ceisa_response")
@@ -122,8 +125,8 @@ def summarize(pieces, captures, assignments):
             "awb_unscanned": len(oversized_mawbs),
             "pieces_total": pieces_total,
             "pieces_unscanned": pieces_unscanned,
-            "pieces_scan": pieces_scan, "ceisa_matched": matched, "started": first, "ended": last,
-            "ceisa_submitted": matched, "ceisa_failed": failed,  # same count as ceisa_matched, by request
+            "pieces_scan": pieces_scan, "ceisa_matched": len(matched_mawbs), "started": first, "ended": last,
+            "ceisa_submitted": submitted, "ceisa_failed": failed,
             "ceisa_response": latest_response[1] if latest_response else None,
             "ceisa_response_at": latest_response[2] if latest_response else None,
             "duration": int((last - first).total_seconds()) if first is not None else None,
