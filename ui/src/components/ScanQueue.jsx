@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import api from "../api";
+import api, { del } from "../api";
 import { shouldRefreshAwbs } from "../awbEvents";
 import { photoPath } from "../photoSync";
 import { StatusBadge } from "./Badge";
@@ -21,6 +21,11 @@ function CapturePreview({ label, reference }) {
   </div>;
 }
 
+function queueName(awb) {
+  const piece = awb.part != null ? ` koli ${awb.part}/${awb.total ?? "—"}` : "";
+  return `${awb.hawb_number ? `HAWB ${awb.hawb_number}` : `MAWB ${awb.awb_number || "—"}`}${piece}`;
+}
+
 export function waitingPath(machineId) {
   return machineId ? `/awb/waiting?machine=${encodeURIComponent(machineId)}` : "/awb/waiting";
 }
@@ -31,11 +36,13 @@ export function belongsToMachine(awb, machineId) {
 }
 
 export default function ScanQueue({ warehouse, machineId, onEvent, connected, waitingEventsAvailable,
-  visible = true, monitor = false }) {
+  visible = true, monitor = false, canDelete = false }) {
   const [waiting, setWaiting] = useState([]);
   const [previews, setPreviews] = useState([]);
   const [monitorPreviews, setMonitorPreviews] = useState([]);
   const [waitingError, setWaitingError] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
+  const [deleteError, setDeleteError] = useState("");
   const refreshTimer = useRef(null);
   const waitingRequest = useRef(null);
   const requestVersion = useRef(0);
@@ -146,6 +153,24 @@ export default function ScanQueue({ warehouse, machineId, onEvent, connected, wa
     return () => clearTimeout(timer);
   }, [previews]);
 
+  const remove = async (awb) => {
+    const name = queueName(awb);
+    if (!window.confirm(`Hapus ${name} dari antrean?\nData AWB ini terhapus permanen. Pastikan paketnya tidak akan masuk X-ray, karena urutan antrean akan maju.`)) return;
+    setDeletingId(awb.id);
+    setDeleteError("");
+    try {
+      await del(`/awb/waiting/${awb.id}`);
+      setWaiting((current) => current.filter((item) => item.id !== awb.id));
+    } catch (error) {
+      setDeleteError(error.message.endsWith("409") ? `${name} sudah tidak berstatus Waiting, jadi tidak dihapus.`
+        : error.message.endsWith("404") ? `${name} sudah tidak ada di antrean.`
+          : `${name} gagal dihapus. Coba lagi.`);
+    } finally {
+      setDeletingId(null);
+      scheduleWaitingRefresh(0);
+    }
+  };
+
   const recent = monitor ? monitorPreviews : previews.filter((entry) => entry.warehouse === warehouse).map(({ awb }) => awb);
   return (
     <section className="panel min-w-0" aria-labelledby="live-queue-title">
@@ -155,6 +180,7 @@ export default function ScanQueue({ warehouse, machineId, onEvent, connected, wa
       </div>
       <p className="muted text-xs mt-2 mb-4">AWB diproses sesuai urutan antrean.</p>
       {waitingError && <p role="alert" className="source-error mb-3">Antrean AWB gagal dimuat. Data mungkin belum terbaru.</p>}
+      {deleteError && <p role="alert" className="source-error mb-3">{deleteError}</p>}
       <div className={recent.length > 0 ? "grid items-start gap-5 lg:grid-cols-2" : undefined}>
         <div className="min-w-0">
           <ol className="scan-list" aria-label="Antrean AWB menunggu scan">
@@ -166,7 +192,12 @@ export default function ScanQueue({ warehouse, machineId, onEvent, connected, wa
                   <span className="scan-list-waybill"><span className="scan-list-waybill-label">HAWB</span><span>{awb.hawb_number || "—"}</span></span>
                   <span className="scan-list-pieces">{awb.part != null ? `Piece ${awb.part} dari ${awb.total ?? "—"}` : "Piece —"}</span>
                 </span>
-                <StatusBadge status={awb.status === "REWAITING" ? "Rewaiting" : "Waiting"} />
+                <span className="scan-list-side">
+                  <StatusBadge status={awb.status === "REWAITING" ? "Rewaiting" : "Waiting"} />
+                  {canDelete && awb.status === "WAITING" && <button type="button" className="scan-list-delete"
+                    aria-label={`Hapus ${queueName(awb)} dari antrean`}
+                    disabled={deletingId !== null} onClick={() => remove(awb)}>{deletingId === awb.id ? "Menghapus…" : "Hapus"}</button>}
+                </span>
               </li>
             ))}
           </ol>

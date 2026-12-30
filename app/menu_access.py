@@ -73,7 +73,7 @@ def api_allowed(path, method, menus):
         return "/matrix" in allowed
     if path in ("/api/awb/table", "/api/awb/table-suggestions", "/api/awb/recent"):
         return "/awb" in allowed
-    if path == "/api/awb/waiting":
+    if path == "/api/awb/waiting" or path.startswith("/api/awb/waiting/"):
         return "/live" in allowed
     if path == "/api/awb/machines":
         return bool(allowed & {"/awb", "/live"})

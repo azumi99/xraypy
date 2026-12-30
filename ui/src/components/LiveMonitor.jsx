@@ -114,7 +114,7 @@ function MachineGrid({ machines, onSelect }) {
   </section>;
 }
 
-function MachineDetail({ machine, warehouse, canGoBack, onBack, onEvent, connected, waitingEventsAvailable }) {
+function MachineDetail({ machine, warehouse, canGoBack, onBack, onEvent, connected, waitingEventsAvailable, canDelete }) {
   return <div className="grid min-w-0 gap-5">
     <div className="flex items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-3">
@@ -128,11 +128,11 @@ function MachineDetail({ machine, warehouse, canGoBack, onBack, onEvent, connect
       <FrameMonitorView machineId={machine.machine_id} view="side" title="Tampak Samping" />
     </div>
     <ScanQueue key={machine.machine_id} warehouse={warehouse} machineId={machine.machine_id} onEvent={onEvent}
-      connected={connected} waitingEventsAvailable={waitingEventsAvailable} monitor />
+      connected={connected} waitingEventsAvailable={waitingEventsAvailable} canDelete={canDelete} monitor />
   </div>;
 }
 
-export default function LiveMonitor({ warehouse, onEvent, connected, waitingEventsAvailable }) {
+export default function LiveMonitor({ warehouse, onEvent, connected, waitingEventsAvailable, canDelete = false }) {
   const [machines, setMachines] = useState(null);
   const [loadError, setLoadError] = useState(false);
   const [requested, setRequested] = useState(() => machineFromSearch(window.location.search));
@@ -179,7 +179,7 @@ export default function LiveMonitor({ warehouse, onEvent, connected, waitingEven
     {loadError && <p role="alert" className="source-error">Status mesin gagal diperbarui. Data mungkin belum terbaru.</p>}
     {machine
       ? <MachineDetail machine={machine} warehouse={warehouse} canGoBack={machines.length > 1} onBack={() => select(null)}
-        onEvent={onEvent} connected={connected} waitingEventsAvailable={waitingEventsAvailable} />
+        onEvent={onEvent} connected={connected} waitingEventsAvailable={waitingEventsAvailable} canDelete={canDelete} />
       : <MachineGrid machines={machines} onSelect={select} />}
   </div>;
 }

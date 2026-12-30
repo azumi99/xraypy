@@ -454,6 +454,13 @@
   .scan-list-waybill { display: flex; align-items: baseline; gap: 8px; }
   .scan-list-waybill + .scan-list-waybill { margin-top: 4px; }
   .scan-list-waybill-label { flex: 0 0 42px; color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+  .scan-list-side { display: flex; flex: none; align-items: center; gap: 12px; }
+  @media (max-width: 640px) { .scan-list-side { flex-direction: column; align-items: stretch; gap: 8px; text-align: center; } }
+  .scan-list-delete { flex: none; min-height: 34px; padding: 6px 12px; border: 1px solid #bd5961; border-radius: 9px; color: #ed7c83; font-size: 11px; font-weight: 700; }
+  :root[data-theme="light"] .scan-list-delete { color: #991b1b; }
+  .scan-list-delete:hover { background: #bd596122; }
+  .scan-list-delete:focus-visible { outline: 3px solid var(--cta); outline-offset: 2px; }
+  .scan-list-delete:disabled { opacity: .5; cursor: default; }
   .scan-list-item-leaving { animation: scan-complete 600ms ease forwards; }
   .scan-list-empty { padding: 32px 12px; border: 1px dashed var(--border); border-radius: 12px; color: var(--text-muted); font-size: 12px; text-align: center; }
   @keyframes scan-complete { 0% { opacity: 1; } 30% { border-color: var(--cta); background: var(--accent-mint); } 100% { opacity: 0; transform: translateX(24px); } }

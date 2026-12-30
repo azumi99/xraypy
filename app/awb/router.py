@@ -767,6 +767,24 @@ async def _dump_table(request: Request, items) -> dict[str, Any]:
     return result
 
 
+@router.delete("/waiting/{awb_id}")
+async def delete_waiting_awb(awb_id: int, request: Request, _: None = Depends(require_operator)) -> dict[str, Any]:
+    """Hapus permanen AWB berstatus WAITING dari Daftar Scan; khusus akun multiple warehouse."""
+    user = request.state.validated_user
+    if not user.get("warehouses"):  # only multiple warehouse accounts carry this list
+        raise HTTPException(403, "Hanya akun multiple warehouse yang dapat menghapus antrean.")
+    store = request.app.state.store
+    target = await store.get_awb(awb_id)
+    if target is None:
+        raise HTTPException(404, "AWB not found")
+    # delete_awb re-checks the parcel inside its transaction, so a koli paired meanwhile is kept.
+    if target.status != "WAITING" or not await store.delete_awb(awb_id):
+        raise HTTPException(409, "AWB sudah tidak berstatus Waiting.")
+    logger.info("waiting AWB %s (id=%d) deleted by %s", target.awb_number, awb_id, user["email"])
+    await live_resources(request.app).bus.publish("awb.deleted", {"id": awb_id, "force": False})
+    return {"id": awb_id, "deleted": True}
+
+
 @router.delete("/{awb_id}")
 async def delete_awb(
     awb_id: int,

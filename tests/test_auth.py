@@ -1145,6 +1145,44 @@ def test_multiple_warehouse_switch_uses_operator_permissions(client):
     assert client.post("/api/auth/warehouse", json={"warehouse": "bgd"}).status_code == 403
 
 
+def test_only_multiple_warehouse_accounts_delete_waiting_queue_entries(client):
+    auth = client.app.state.auth_store
+    email, password = "multi@example.com", "warehouse-test-password"
+    assert asyncio.run(auth.create_user(email, "cas", "operator", password, None, ["/live"]))
+    with auth.sqlite:
+        auth.sqlite.execute("UPDATE auth_users SET role='multiple_warehouse', access='all' WHERE email=?", (email,))
+    from app.warehouse import warehouse_context
+
+    records = {1: "WAITING", 2: "REWAITING", 3: "PAIRED", 4: "WAITING"}
+    deleted, events = [], []
+
+    async def get_awb(awb_id):
+        return SimpleNamespace(status=records[awb_id], awb_number="M1") if awb_id in records else None
+
+    async def delete_awb(awb_id):
+        if awb_id == 4:  # paired between the check and the delete
+            return False
+        deleted.append((awb_id, warehouse_context.get()))
+        return True
+
+    async def publish(event, data):
+        events.append((event, data["id"]))
+
+    client.app.state.store = SimpleNamespace(get_awb=get_awb, delete_awb=delete_awb)
+    client.app.state.warehouse_runtimes = {
+        site: SimpleNamespace(bus=SimpleNamespace(publish=publish)) for site in ("cas", "bgd")
+    }
+    assert client.delete("/api/awb/waiting/1").status_code == 401
+    assert client.post("/api/auth/login", json={"email": "cas@paratekno.com", "password": "admin123"}).status_code == 200
+    assert client.delete("/api/awb/waiting/1").status_code == 403
+    assert deleted == []
+    assert client.post("/api/auth/web-login", json={"email": email, "password": password}).status_code == 200
+    assert client.post("/api/auth/warehouse", json={"warehouse": "bgd"}).status_code == 200
+    assert client.delete("/api/awb/waiting/1").json() == {"id": 1, "deleted": True}
+    assert [client.delete(f"/api/awb/waiting/{awb_id}").status_code for awb_id in (2, 3, 4, 9)] == [409, 409, 409, 404]
+    assert deleted == [(1, "bgd")] and events == [("awb.deleted", 1)]
+
+
 def test_pjt_changes_own_credentials_and_keeps_access(client):
     store = client.app.state.auth_store
     old_email = "pjt-cas@example.com"

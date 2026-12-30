@@ -266,6 +266,7 @@ export default function App() {
 function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logoutPending }) {
   const [currentPath, navigateRoute] = usePathRoute();
   const readOnly = user.role === "bc";
+  const canDeleteWaiting = user.warehouses?.length > 1; // the API accepts only multiple warehouse accounts
   const admin = user.role === "admin";
   const generalPrint = user.role === "general_label_print";
   const printOnly = user.role === "label_print" || generalPrint;
@@ -558,11 +559,11 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
         <main className="p-4 sm:px-7 pb-7 w-full min-w-0">
           {activePath === "/no-access" && <p className="panel" role="status">Belum ada menu yang diberikan ke akun ini.</p>}
           {activePath === "/dashboard" && <Suspense fallback={<div className="panel muted">Memuat dashboard…</div>}><Dashboard session={session} onEvent={onEvent} realtime={realtime} onOpenQueue={canViewRescan ? navigate : undefined} /></Suspense>}
-          {monitor && liveAccess && activePath === "/live" && <LiveMonitor key={user.access} warehouse={user.access} onEvent={onEvent}
+          {monitor && liveAccess && activePath === "/live" && <LiveMonitor key={user.access} warehouse={user.access} onEvent={onEvent} canDelete={canDeleteWaiting}
             connected={connected} waitingEventsAvailable={waitingEventsAvailable} />}
           {!monitor && liveAccess && <div hidden={activePath !== "/live"}>
             <LiveTab key={user.access} warehouse={user.access} frames={frames} session={session}
-              visible={activePath === "/live"} readOnly={readOnly} onSessionChange={refreshSession} onEvent={onEvent}
+              visible={activePath === "/live"} readOnly={readOnly} canDelete={canDeleteWaiting} onSessionChange={refreshSession} onEvent={onEvent}
               connected={connected} waitingEventsAvailable={waitingEventsAvailable} />
           </div>}
           {activePath === "/awb" && !awbDetailId && !rescanDetailId && (

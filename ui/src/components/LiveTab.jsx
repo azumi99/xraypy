@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import api, { post } from "../api";
 import SourceSelect from "./SourceSelect";
 
-export default function LiveTab({ warehouse, frames, session, onSessionChange, onEvent, connected, waitingEventsAvailable, visible, readOnly = false }) {
+export default function LiveTab({ warehouse, frames, session, onSessionChange, onEvent, connected, waitingEventsAvailable, visible, readOnly = false, canDelete = false }) {
   const topSource = useRef(null);
   const sideSource = useRef(null);
   const [starting, setStarting] = useState(false);
@@ -137,7 +137,7 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
       </section>
 
       <ScanQueue warehouse={warehouse} machineId={session?.machine_id ?? hostMachine?.id} visible={visible}
-        onEvent={onEvent} connected={connected}
+        onEvent={onEvent} connected={connected} canDelete={canDelete}
         waitingEventsAvailable={waitingEventsAvailable} />
     </div>
   );
