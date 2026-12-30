@@ -309,7 +309,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
   const rescanDetailId = canViewRescan ? awbRescanDetailId(path) : null;
   const awbView = path === "/awb/rescan" ? "rescan" : "queue";
   const streamAccess = menus.some((menu) => ["/live", "/dashboard", "/awb", "/matrix"].includes(menu.path));
-  const { frames, connected, waitingEventsAvailable, onEvent } = useStream(streamAccess);
+  const { connected, waitingEventsAvailable, onEvent } = useStream(streamAccess);
   // Database changes reach the browser over the WebSocket; poll only while that path is down.
   const realtime = connected && waitingEventsAvailable;
   const realtimeRef = useRef(realtime);
@@ -562,7 +562,7 @@ function AuthenticatedApp({ user, onAccountChanged, onLogout, logoutError, logou
           {monitor && liveAccess && activePath === "/live" && <LiveMonitor key={user.access} warehouse={user.access} onEvent={onEvent} canDelete={canDeleteWaiting}
             connected={connected} waitingEventsAvailable={waitingEventsAvailable} />}
           {!monitor && liveAccess && <div hidden={activePath !== "/live"}>
-            <LiveTab key={user.access} warehouse={user.access} frames={frames} session={session}
+            <LiveTab key={user.access} warehouse={user.access} session={session}
               visible={activePath === "/live"} readOnly={readOnly} canDelete={canDeleteWaiting} onSessionChange={refreshSession} onEvent={onEvent}
               connected={connected} waitingEventsAvailable={waitingEventsAvailable} />
           </div>}

@@ -2,8 +2,9 @@ import ScanQueue from "./ScanQueue";
 import { useEffect, useRef, useState } from "react";
 import api, { post } from "../api";
 import SourceSelect from "./SourceSelect";
+import { useFrameCanvas } from "../hooks/useFrameCanvas";
 
-export default function LiveTab({ warehouse, frames, session, onSessionChange, onEvent, connected, waitingEventsAvailable, visible, readOnly = false, canDelete = false }) {
+export default function LiveTab({ warehouse, session, onSessionChange, onEvent, connected, waitingEventsAvailable, visible, readOnly = false, canDelete = false }) {
   const topSource = useRef(null);
   const sideSource = useRef(null);
   const [starting, setStarting] = useState(false);
@@ -124,12 +125,12 @@ export default function LiveTab({ warehouse, frames, session, onSessionChange, o
         {sessionError && <p role="alert" className="source-error mb-3">{sessionError}</p>}
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
           <VideoSection
-            view="top" title="Tampak Atas" src={session?.running ? frames.top : null}
+            view="top" title="Tampak Atas" live={visible && Boolean(session?.running)}
             label={session?.running ? "Menunggu sumber video Tampak Atas..." : readOnly ? "Sesi scan belum aktif" : "Mulai sesi untuk melihat video"}
             warehouse={warehouse} sources={sources} onSaved={loadSources} sourceRef={topSource} readOnly={readOnly}
           />
           <VideoSection
-            view="side" title="Tampak Samping" src={session?.running ? frames.side : null}
+            view="side" title="Tampak Samping" live={visible && Boolean(session?.running)}
             label={session?.running ? "Menunggu sumber video Tampak Samping..." : readOnly ? "Sesi scan belum aktif" : "Mulai sesi untuk melihat video"}
             warehouse={warehouse} sources={sources} onSaved={loadSources} sourceRef={sideSource} readOnly={readOnly}
           />
@@ -148,8 +149,20 @@ export async function refreshSession() {
 }
 
 
-function VideoSection({ view, title, src, label, warehouse, sources, onSaved, sourceRef, readOnly }) {
-  // rasio section mengikuti rasio frame sumber (diukur tiap frame masuk),
+function FramePreview({ view, title, label, onSize }) {
+  const [canvas, online] = useFrameCanvas(`/ws/preview/${view}`, onSize);
+  return <>
+    <canvas ref={canvas} hidden={!online} className="w-full h-full object-contain" role="img" aria-label={title} />
+    {!online && <VideoMessage>{label}</VideoMessage>}
+  </>;
+}
+
+function VideoMessage({ children }) {
+  return <div className="w-full h-full grid place-items-center px-3 text-center text-sm text-muted bg-[var(--bg-cream)]">{children}</div>;
+}
+
+function VideoSection({ view, title, live, label, warehouse, sources, onSaved, sourceRef, readOnly }) {
+  // rasio section mengikuti rasio frame sumber (diukur saat ukuran frame berubah),
   // jadi demo / screen share / kamera selalu pas penuh — tanpa crop & distorsi
   const [ratio, setRatio] = useState("636 / 308");
   return (
@@ -165,19 +178,8 @@ function VideoSection({ view, title, src, label, warehouse, sources, onSaved, so
         className="live-video-frame w-full rounded-[18px] overflow-hidden border-3 border-[var(--text)] bg-black shadow-[6px_6px_0_var(--text)]"
         style={{ aspectRatio: ratio }}
       >
-        {src ? (
-          <img
-            className="block w-full h-full object-contain"
-            alt={title}
-            src={`data:image/jpeg;base64,${src}`}
-            onLoad={(e) => {
-              const r = `${e.target.naturalWidth} / ${e.target.naturalHeight}`;
-              setRatio((prev) => (prev === r ? prev : r));
-            }}
-          />
-        ) : (
-          <div className="w-full h-full grid place-items-center px-3 text-center text-sm text-muted bg-[var(--bg-cream)]">{label}</div>
-        )}
+        {live ? <FramePreview view={view} title={title} label={label} onSize={(width, height) => setRatio(`${width} / ${height}`)} />
+          : <VideoMessage>{label}</VideoMessage>}
       </div>
     </section>
   );

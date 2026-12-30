@@ -1,71 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import api from "../api";
+import { useFrameCanvas } from "../hooks/useFrameCanvas";
 import ScanQueue from "./ScanQueue";
 import { machineFromSearch, machineSearch, pickMachine, streamPath } from "../liveMachines";
 
 const STATUS_REFRESH_MS = 5000;
 
 function FrameMonitorView({ machineId, view, title, thumb = false }) {
-  const canvas = useRef(null);
-  const [online, setOnline] = useState(false);
-
-  useEffect(() => {
-    const element = canvas.current;
-    const context = element.getContext("2d");
-    let active = true;
-    let socket;
-    let retry;
-    let watchdog;
-
-    function offline() {
-      clearTimeout(watchdog);
-      context.clearRect(0, 0, element.width, element.height);
-      setOnline(false);
-    }
-
-    function connect() {
-      const url = new URL(streamPath(machineId, view, thumb), window.location.href);
-      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-      const current = new WebSocket(url);
-      socket = current;
-      current.binaryType = "arraybuffer";
-      current.onmessage = async ({ data }) => {
-        try {
-          if (!data.byteLength) {
-            offline();
-          } else {
-            const bitmap = await createImageBitmap(new Blob([data], { type: "image/jpeg" }));
-            try {
-              if (!active || socket !== current || current.readyState !== WebSocket.OPEN) return;
-              if (element.width !== bitmap.width) element.width = bitmap.width;
-              if (element.height !== bitmap.height) element.height = bitmap.height;
-              context.drawImage(bitmap, 0, 0);
-              clearTimeout(watchdog);
-              watchdog = setTimeout(offline, 10000);
-              setOnline(true);
-            } finally {
-              bitmap.close();
-            }
-          }
-          if (current.readyState === WebSocket.OPEN) current.send("ok");
-        } catch {
-          current.close();
-        }
-      };
-      current.onclose = () => {
-        if (!active) return;
-        retry = setTimeout(connect, 2000);
-      };
-    }
-
-    connect();
-    return () => {
-      active = false;
-      clearTimeout(retry);
-      clearTimeout(watchdog);
-      socket.close();
-    };
-  }, [machineId, view, thumb]);
+  const [canvas, online] = useFrameCanvas(streamPath(machineId, view, thumb));
 
   const image = <canvas ref={canvas} className="aspect-video w-full rounded-lg bg-black" role="img" aria-label={title} />;
   if (thumb) return image;

@@ -11,7 +11,7 @@ export default defineConfig({
       "/firebase-messaging-sw.js": "http://127.0.0.1:8100",
       "/api": "http://127.0.0.1:8100",
       "/crops": "http://127.0.0.1:8100",
-      "/ws/stream": { target: "ws://127.0.0.1:8100", ws: true },
+      "/ws": { target: "ws://127.0.0.1:8100", ws: true },
     },
   },
   build: { outDir: "dist" },
