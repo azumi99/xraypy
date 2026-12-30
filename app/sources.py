@@ -123,19 +123,17 @@ class SourceManager:
                     frames[v] = synth[v]
         for v in VIEWS:
             kind = kinds[v]
-            if kind == "screen":
-                f = screen[v].read()
+            source = screen[v] if kind == "screen" else cams.get(v) if kind.startswith("camera:") else None
+            if source is None:
+                continue
+            if camera_times is None:
+                f = source.read()
                 if f is not None:
                     frames[v] = f
-            elif kind.startswith("camera:") and v in cams:
-                if camera_times is None:
-                    f = cams[v].read()
-                    if f is not None:
-                        frames[v] = f
-                else:
-                    captured = cams[v].read_for_scan()
-                    if captured is not None:
-                        camera_times[v], frames[v] = captured
+            else:
+                captured = source.read_for_scan()
+                if captured is not None:
+                    camera_times[v], frames[v] = captured
         return frames or None
 
     # -- status & probing --------------------------------------------------------

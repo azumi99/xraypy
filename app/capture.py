@@ -20,6 +20,14 @@ logger = logging.getLogger(__name__)
 CAMERA_SCAN_BUFFER_S = 0.20
 
 
+def _take_scan_frame(buffer: deque) -> tuple[float, np.ndarray] | None:
+    """Pop the oldest frame that is still recent; the caller holds the source lock."""
+    cutoff = time.monotonic() - CAMERA_SCAN_BUFFER_S
+    while buffer and buffer[0][0] < cutoff:
+        buffer.popleft()
+    return buffer.popleft() if buffer else None
+
+
 class FrameSource(ABC):
     @abstractmethod
     def start(self) -> None: ...
@@ -138,13 +146,8 @@ class Cv2FrameSource(FrameSource):
     def read_for_scan(self) -> tuple[float, np.ndarray] | None:
         """Take the oldest recent scan frame once, in camera acquisition order."""
         with self._lock:
-            cutoff = time.monotonic() - CAMERA_SCAN_BUFFER_S
-            while self._scan_frames and self._scan_frames[0][0] < cutoff:
-                self._scan_frames.popleft()
-            if not self._scan_frames:
-                return None
-            captured_at, frame = self._scan_frames.popleft()
-        return captured_at, frame.copy()
+            captured = _take_scan_frame(self._scan_frames)
+        return None if captured is None else (captured[0], captured[1].copy())
 
     def stop(self) -> None:
         self._stop.set()
@@ -432,6 +435,7 @@ class ScreenShareSource(FrameSource):
 
     def __init__(self) -> None:
         self._frame: np.ndarray | None = None
+        self._scan_frames: deque[tuple[float, np.ndarray]] = deque(maxlen=4)
         self._lock = threading.Lock()
         self._received_at = 0.0
 
@@ -441,6 +445,7 @@ class ScreenShareSource(FrameSource):
     def stop(self) -> None:
         with self._lock:
             self._frame = None
+            self._scan_frames.clear()
 
     def push(self, data: bytes) -> None:
         frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -448,12 +453,19 @@ class ScreenShareSource(FrameSource):
             with self._lock:
                 self._frame = frame
                 self._received_at = time.monotonic()
+                self._scan_frames.append((self._received_at, frame))
 
     def read(self) -> np.ndarray | None:
         with self._lock:
             if self._frame is not None and time.monotonic() - self._received_at >= self.STALE_AFTER_S:
                 self._frame = None
             return None if self._frame is None else self._frame.copy()
+
+    def read_for_scan(self) -> tuple[float, np.ndarray] | None:
+        """Take each pushed frame once, oldest first, so tracking never repeats a frame."""
+        with self._lock:
+            captured = _take_scan_frame(self._scan_frames)
+        return None if captured is None else (captured[0], captured[1].copy())
 
 
 def make_frame_source(cfg: CaptureConfig) -> FrameSource:

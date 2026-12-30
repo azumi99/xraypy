@@ -2,6 +2,9 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "re
 import { post } from "../api";
 import { readSourcePreference, writeSourcePreference } from "../sourcePreferences";
 
+// Frames per second sent to the backend for detection and capture; the portal stream has its own rate.
+const PUSH_FPS = 30;
+
 const SourceSelect = forwardRef(function SourceSelect({ warehouse, view, value, cameras, onSaved }, ref) {
   const [preference, setPreference] = useState(() => readSourcePreference(warehouse, view));
   const [devices, setDevices] = useState([]);
@@ -86,8 +89,8 @@ const SourceSelect = forwardRef(function SourceSelect({ warehouse, view, value, 
     let stream;
     try {
       stream = kind === "browser"
-        ? await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: preference.deviceId } }, audio: false })
-        : await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+        ? await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: preference.deviceId }, frameRate: { ideal: PUSH_FPS } }, audio: false })
+        : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: PUSH_FPS } }, audio: false });
       if (generation !== active.current.generation) { stream.getTracks().forEach((t) => t.stop()); return false; }
       active.current.stream = stream;
       if (kind === "browser") refreshDevices().catch(() => {});
@@ -133,7 +136,7 @@ const SourceSelect = forwardRef(function SourceSelect({ warehouse, view, value, 
             ws.send(blob);
           }
         }, "image/jpeg", 0.7);
-      }, 100);
+      }, 1000 / PUSH_FPS);
       const saved = kind === "browser" ? { kind, deviceId: preference.deviceId } : { kind };
       writeSourcePreference(warehouse, view, saved); onSaved?.(); setSharing(true); setBusy(false);
       return true;

@@ -82,6 +82,29 @@ def test_screen_share_discards_an_expired_frame_and_accepts_a_new_one(monkeypatc
     assert screen.read() is not None
 
 
+def test_tracking_reads_each_browser_frame_once_in_order():
+    from types import SimpleNamespace as NS
+
+    from app.config import CaptureConfig
+    from app.sources import SourceManager
+
+    sources = SourceManager(NS(capture=CaptureConfig()))
+    for shade in (50, 200):
+        ok, jpeg = cv2.imencode(".jpg", np.full((16, 16, 3), shade, np.uint8))
+        assert ok
+        sources.push_screen("top", jpeg.tobytes())
+    times = []
+    for shade in (50, 200):
+        camera_times = {}
+        frames = sources.read_frames(camera_times=camera_times)
+        assert set(frames) == set(camera_times) == {"top"}
+        assert abs(int(frames["top"][0, 0, 0]) - shade) <= 3
+        times.append(camera_times["top"])
+    assert times == sorted(times)
+    assert sources.read_frames(camera_times={}) is None
+    assert sources.read_frames() is not None  # the preview still sees the latest frame
+
+
 async def test_stream_clears_browser_preview_when_both_frames_disappear(monkeypatch):
     bus = EventBus()
     monkeypatch.setattr(ws_module, "require_operator_ws", AsyncMock(return_value={"access": "bgd", "role": "operator"}))
