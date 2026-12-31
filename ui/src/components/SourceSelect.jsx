@@ -3,7 +3,7 @@ import { post } from "../api";
 import { readSourcePreference, writeSourcePreference } from "../sourcePreferences";
 
 // Frames per second sent to the backend for detection and capture; the portal stream has its own rate.
-const PUSH_FPS = 30;
+const PUSH_FPS = 20;
 
 const SourceSelect = forwardRef(function SourceSelect({ warehouse, view, value, cameras, onSaved }, ref) {
   const [preference, setPreference] = useState(() => readSourcePreference(warehouse, view));
