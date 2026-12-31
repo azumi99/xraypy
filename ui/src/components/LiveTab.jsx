@@ -150,10 +150,12 @@ export async function refreshSession() {
 
 
 function FramePreview({ view, title, label, onSize }) {
-  const [canvas, online] = useFrameCanvas(`/ws/preview/${view}`, onSize);
+  const [canvas, online, refused] = useFrameCanvas(`/ws/preview/${view}`, onSize);
   return <>
     <canvas ref={canvas} hidden={!online} className="w-full h-full object-contain" role="img" aria-label={title} />
-    {!online && <VideoMessage>{label}</VideoMessage>}
+    {!online && <VideoMessage>{refused
+      ? "Preview tidak tersambung ke server. Muat ulang halaman (Ctrl+Shift+R). Jika tetap sama, restart service aplikasi di PC ini."
+      : label}</VideoMessage>}
   </>;
 }
 

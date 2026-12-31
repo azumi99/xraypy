@@ -3,12 +3,14 @@ import { useEffect, useRef, useState } from "react";
 /**
  * Draw the JPEG frames of a WebSocket onto a canvas without re-rendering React per frame.
  * The server sends the next frame only after "ok", so a busy browser skips frames instead of queueing them.
+ * Returns [canvas ref, a frame is showing, the server refused or could not be reached].
  */
 export function useFrameCanvas(path, onSize) {
   const canvas = useRef(null);
   const sizeListener = useRef(onSize);
   sizeListener.current = onSize;
   const [online, setOnline] = useState(false);
+  const [refused, setRefused] = useState(false);
 
   useEffect(() => {
     const element = canvas.current;
@@ -30,6 +32,8 @@ export function useFrameCanvas(path, onSize) {
       const current = new WebSocket(url);
       socket = current;
       current.binaryType = "arraybuffer";
+      let opened = false;
+      current.onopen = () => { opened = true; setRefused(false); };
       current.onmessage = async ({ data }) => {
         try {
           if (!data.byteLength) {
@@ -58,6 +62,7 @@ export function useFrameCanvas(path, onSize) {
       };
       current.onclose = () => {
         if (!active) return;
+        if (!opened) setRefused(true);
         retry = setTimeout(connect, 2000);
       };
     }
@@ -71,5 +76,5 @@ export function useFrameCanvas(path, onSize) {
     };
   }, [path]);
 
-  return [canvas, online];
+  return [canvas, online, refused];
 }
